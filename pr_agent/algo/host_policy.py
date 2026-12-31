@@ -29,21 +29,22 @@ def _as_entries(value: Any) -> list[str]:
     return [part.strip() for part in parts if isinstance(part, str) and part.strip()]
 
 
-def _setting(name: str) -> Any:
-    try:
-        return get_settings().pr_reviewer.get(name, "")
-    except Exception:
-        return ""
-
-
 def trusted_author_logins() -> frozenset[str]:
     """Return allowlisted GitHub logins (lower-cased) that may author commits in a PR."""
-    return frozenset(entry.lower() for entry in _as_entries(_setting("trusted_author_logins")))
+    try:
+        value = get_settings().pr_reviewer.get("trusted_author_logins", "")
+    except Exception:
+        return frozenset()
+    return frozenset(entry.lower() for entry in _as_entries(value))
 
 
 def trusted_author_emails() -> tuple[str, ...]:
     """Return allowlisted git author emails (lower-cased). ``@domain`` entries match that exact domain."""
-    return tuple(entry.lower() for entry in _as_entries(_setting("trusted_author_emails")))
+    try:
+        value = get_settings().pr_reviewer.get("trusted_author_emails", "")
+    except Exception:
+        return ()
+    return tuple(entry.lower() for entry in _as_entries(value))
 
 
 def is_trusted_author_login(login: str | None) -> bool:
@@ -70,19 +71,14 @@ def is_trusted_author_email(email: str | None) -> bool:
 
 def approvable_sensitive_patterns() -> frozenset[str]:
     """Return allowlisted sensitive-path globs whose hit does not by itself veto a clean verdict."""
-    return frozenset(_as_entries(_setting("approvable_sensitive_paths")))
+    try:
+        value = get_settings().pr_reviewer.get("approvable_sensitive_paths", "")
+    except Exception:
+        return frozenset()
+    return frozenset(_as_entries(value))
 
 
 def is_approved_sensitive_pattern(pattern: str | None) -> bool:
     if not isinstance(pattern, str) or not pattern.strip():
         return False
     return pattern.strip() in approvable_sensitive_patterns()
-
-
-def is_approved_sensitive_match(item: Any) -> bool:
-    """Whether one sensitive-path match entry is covered by the host allowlist."""
-    if not isinstance(item, dict):
-        return False
-    if item.get("approved") is True:
-        return True
-    return is_approved_sensitive_pattern(item.get("pattern"))
