@@ -3242,8 +3242,9 @@ class GithubProvider(GitProvider):
                 name = (getattr(git_author, "name", "") or "") if git_author else ""
 
                 if author is None:
-                    # Unlinked commit author: trusted only when the host allowlists this exact email/domain.
-                    if is_trusted_author_email(email):
+                    # Unlinked commit author: trusted only when the host allowlists this exact email/domain
+                    # and the commit does not present itself as a bot.
+                    if is_trusted_author_email(email) and not name.lower().endswith("[bot]"):
                         continue
                     return False
 

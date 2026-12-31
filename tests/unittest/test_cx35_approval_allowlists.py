@@ -427,3 +427,50 @@ def test_review_schema_still_rejects_invalid_literals():
 
     with pytest.raises(ValidationError):
         PRReview.model_validate({"review": {"relevant_tests": "maybe", "key_issues_to_review": []}})
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups (cosmaxis-reviewer on PR #1)
+# ---------------------------------------------------------------------------
+
+
+def test_approved_decision_is_by_path_not_winning_glob(allowlists):
+    """An allowlisted glob shadowed by an earlier non-allowlisted glob still approves the path."""
+    allowlists.set("pr_reviewer.sensitive_paths", ["package.json", ".github/workflows/**"])
+    allowlists.set("pr_reviewer.approvable_sensitive_paths", ".github/workflows/**")
+    risk = dr.build_risk_checks([_file(".github/workflows/ci.yml")], include_clean=True)
+    assert risk["approved_sensitive_paths"] == [{"file": ".github/workflows/ci.yml", "pattern": ".github/workflows/**"}]
+    assert risk["has_findings"] is False
+
+    # A path matching an allowlisted glob and a non-allowlisted one is approved, not vetoed by order.
+    allowlists.set("pr_reviewer.sensitive_paths", [".github/**", ".github/workflows/**"])
+    allowlists.set("pr_reviewer.approvable_sensitive_paths", ".github/workflows/**")
+    risk2 = dr.build_risk_checks([_file(".github/workflows/ci.yml")], include_clean=True)
+    assert risk2["has_findings"] is False
+    assert risk2["approved_sensitive_paths"][0]["file"] == ".github/workflows/ci.yml"
+
+
+def test_unlinked_allowlisted_email_with_bot_name_still_fails(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_emails", "@openbot.local")
+    pr = _pr(commits=[_commit(author_type=None, email="agent@openbot.local", name="dependabot[bot]")])
+    assert _provider(pr).are_all_authors_human() is False
+    ok = _pr(commits=[_commit(author_type=None, email="agent@openbot.local", name="OpenBot Devin")])
+    assert _provider(ok).are_all_authors_human() is True
+
+
+def test_verdict_counts_blocking_findings_not_hand_built_approved_list(allowlists):
+    risk = {
+        "has_findings": True,
+        "sensitive_paths": [
+            {"file": "a.yml", "pattern": "x", "approved": True},
+            {"file": "b.json", "pattern": "package.json", "approved": False},
+        ],
+        "approved_sensitive_paths": [{"file": "a.yml", "pattern": "x"}],
+        "risky_shapes": [],
+        "deleted_files": [],
+    }
+    verdict = _verdict([_file("b.json")], risk_checks=risk)
+    check = next(c for c in verdict["checks"] if c["name"] == "No sensitive paths or risky changes")
+    assert check["passed"] is False
+    assert check["detail"].startswith("1 finding(s)")
+    assert "approved sensitive path (host policy)" in check["detail"]

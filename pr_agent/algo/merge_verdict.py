@@ -82,10 +82,12 @@ def _risk_check(diff_files: list | None, risk_checks: Any) -> dict:
         approved = []
     if risk_checks["has_findings"]:
         # has_findings only counts non-allowlisted sensitive hits, risky shapes and deleted files.
-        count = sum(len(risk_checks.get(key) or []) for key in ("sensitive_paths", "risky_shapes", "deleted_files"))
-        approved_count = sum(1 for item in risk_checks.get("sensitive_paths") or []
-                             if isinstance(item, dict) and item.get("approved") is True)
-        count = max(count - approved_count, 0)
+        blocking_sensitive = sum(
+            1 for item in risk_checks.get("sensitive_paths") or []
+            if not (isinstance(item, dict) and item.get("approved") is True)
+        )
+        count = (blocking_sensitive + len(risk_checks.get("risky_shapes") or [])
+                 + len(risk_checks.get("deleted_files") or []))
         detail = f"{count} finding(s)"
         if approved:
             detail += f"; {_approved_sensitive_summary(approved)}"

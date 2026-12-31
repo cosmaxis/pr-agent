@@ -17,7 +17,7 @@ from typing import Any
 import regex
 
 from pr_agent.algo.git_patch_processing import split_diff_lines
-from pr_agent.algo.host_policy import is_approved_sensitive_pattern
+from pr_agent.algo.host_policy import approvable_sensitive_patterns, is_approved_sensitive_pattern
 from pr_agent.algo.setting_utils import _as_bool_setting
 from pr_agent.algo.types import EDIT_TYPE, FilePatchInfo
 from pr_agent.config_loader import get_settings
@@ -491,8 +491,11 @@ def build_risk_checks(
         deleted_files = []
 
         def _record_sensitive(name: str, pattern: str) -> None:
-            # Displayed either way; only non-allowlisted patterns veto a clean verdict.
-            approved = is_approved_sensitive_pattern(pattern)
+            # Displayed either way; only allowlist-absent paths veto a clean verdict. Decide by the
+            # path against the host allowlist too, so the order of sensitive_paths cannot shadow it.
+            approved = is_approved_sensitive_pattern(pattern) or (
+                matches_sensitive_path(name, sorted(approvable_sensitive_patterns())) is not None
+            )
             sensitive_matches.append({"file": name, "pattern": pattern, "approved": approved})
             if approved:
                 approved_sensitive_paths.append({"file": name, "pattern": pattern})
