@@ -183,6 +183,22 @@ class Review(BaseModel):
     def _strip_literal_values(cls, value):
         return value.strip() if isinstance(value, str) else value
 
+    @field_validator("relevant_tests", mode="before")
+    @classmethod
+    def _coerce_relevant_tests_bool(cls, value):
+        # Models occasionally answer the Yes/No question with a bare boolean.
+        if isinstance(value, bool):
+            return "Yes" if value else "No"
+        return value
+
+    @field_validator("security_concerns", mode="before")
+    @classmethod
+    def _coerce_security_concerns_bool(cls, value):
+        # A bare boolean carries no explanation; map it to the literal the renderer understands.
+        if isinstance(value, bool):
+            return "No" if value is False else "Security concern reported."
+        return value
+
 
 class PRReview(BaseModel):
     model_config = ConfigDict(extra="forbid")

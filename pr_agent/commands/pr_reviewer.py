@@ -2200,7 +2200,7 @@ class PRReviewer:
         )
         if require_merge_recommendation and verdict_diff_files is None:
             risk_checks = None
-        if risk_checks and risk_checks.get("has_findings"):
+        if risk_checks and (risk_checks.get("has_findings") or risk_checks.get("approved_sensitive_paths")):
             data["review"] = {"risk_checks": risk_checks, **data["review"]}
 
         if require_merge_recommendation:

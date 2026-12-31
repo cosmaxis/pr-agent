@@ -35,6 +35,7 @@ from ..algo.comment_identity import (
 )
 from ..algo.file_filter import filter_ignored
 from ..algo.git_patch_processing import count_patch_lines, extract_hunk_headers, split_diff_lines
+from ..algo.host_policy import is_trusted_author_email, is_trusted_author_login
 from ..algo.inline_comment_dedup import (
     KEY_ISSUE_LOCATION_MARKER_RE,
     TEXT_FIX_INFO,
@@ -3235,12 +3236,22 @@ class GithubProvider(GitProvider):
                     return None
 
                 author = getattr(c, "author", None)
+                git_commit = getattr(c, "commit", None)
+                git_author = getattr(git_commit, "author", None) if git_commit else None
+                email = (getattr(git_author, "email", "") or "") if git_author else ""
+                name = (getattr(git_author, "name", "") or "") if git_author else ""
+
                 if author is None:
-                    # Unlinked GitHub user or unknown author
+                    # Unlinked commit author: trusted only when the host allowlists this exact email/domain.
+                    if is_trusted_author_email(email):
+                        continue
                     return False
 
                 author_type = getattr(author, "type", "") or ""
                 author_login = getattr(author, "login", "") or ""
+                if author_type.lower() == "bot" and is_trusted_author_login(author_login):
+                    # Host-allowlisted bot login: trusted regardless of its noreply email shape.
+                    continue
                 if (
                     author_type.lower() != "user"
                     or author_login.lower().endswith("[bot]")
@@ -3248,14 +3259,9 @@ class GithubProvider(GitProvider):
                 ):
                     return False
 
-                git_commit = getattr(c, "commit", None)
-                if git_commit:
-                    git_author = getattr(git_commit, "author", None)
-                    if git_author:
-                        email = getattr(git_author, "email", "") or ""
-                        name = getattr(git_author, "name", "") or ""
-                        if email.lower().endswith("[bot]@users.noreply.github.com") or name.lower().endswith("[bot]"):
-                            return False
+                if git_author:
+                    if email.lower().endswith("[bot]@users.noreply.github.com") or name.lower().endswith("[bot]"):
+                        return False
 
             return True
         except Exception as e:

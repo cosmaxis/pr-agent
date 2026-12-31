@@ -17,6 +17,7 @@ from typing import Any
 import regex
 
 from pr_agent.algo.git_patch_processing import split_diff_lines
+from pr_agent.algo.host_policy import is_approved_sensitive_pattern
 from pr_agent.algo.setting_utils import _as_bool_setting
 from pr_agent.algo.types import EDIT_TYPE, FilePatchInfo
 from pr_agent.config_loader import get_settings
@@ -485,8 +486,16 @@ def build_risk_checks(
         custom_pattern_seconds = {}
 
         sensitive_matches = []
+        approved_sensitive_paths = []
         risky_shapes = []
         deleted_files = []
+
+        def _record_sensitive(name: str, pattern: str) -> None:
+            # Displayed either way; only non-allowlisted patterns veto a clean verdict.
+            approved = is_approved_sensitive_pattern(pattern)
+            sensitive_matches.append({"file": name, "pattern": pattern, "approved": approved})
+            if approved:
+                approved_sensitive_paths.append({"file": name, "pattern": pattern})
 
         seen_sensitive = set()
         for file in (diff_files or []):
@@ -502,14 +511,14 @@ def build_risk_checks(
                 matched_glob = matches_sensitive_path(filename, configured_paths)
                 if matched_glob and filename not in seen_sensitive:
                     seen_sensitive.add(filename)
-                    sensitive_matches.append({"file": filename, "pattern": matched_glob})
+                    _record_sensitive(filename, matched_glob)
 
             # Check sensitive paths for old_filename (renamed/moved files)
             if old_filename and old_filename != filename:
                 matched_old = matches_sensitive_path(old_filename, configured_paths)
                 if matched_old and old_filename not in seen_sensitive:
                     seen_sensitive.add(old_filename)
-                    sensitive_matches.append({"file": old_filename, "pattern": matched_old})
+                    _record_sensitive(old_filename, matched_old)
 
             # Check deleted files
             if (
@@ -536,15 +545,17 @@ def build_risk_checks(
                         matched = matches_sensitive_path(norm, configured_paths)
                         if matched:
                             seen_sensitive.add(norm)
-                            sensitive_matches.append({"file": norm, "pattern": matched})
+                            _record_sensitive(norm, matched)
 
-        has_findings = bool(sensitive_matches or risky_shapes or deleted_files)
-        if not has_findings and not include_clean:
+        vetoing_sensitive = [item for item in sensitive_matches if not item["approved"]]
+        has_findings = bool(vetoing_sensitive or risky_shapes or deleted_files)
+        if not has_findings and not approved_sensitive_paths and not include_clean:
             return None
 
         return {
             "has_findings": has_findings,
             "sensitive_paths": sensitive_matches,
+            "approved_sensitive_paths": approved_sensitive_paths,
             "risky_shapes": risky_shapes,
             "deleted_files": deleted_files,
         }
@@ -571,19 +582,28 @@ def render_risk_checks(data: dict, gfm_supported: bool) -> str:
     sensitive_paths = data.get("sensitive_paths") or []
     risky_shapes = data.get("risky_shapes") or []
     deleted_files = data.get("deleted_files") or []
+    approved = [item for item in sensitive_paths if isinstance(item, dict) and item.get("approved") is True]
 
-    if not has_findings:
+    if not has_findings and not approved:
         return ""
 
-    total = len(sensitive_paths) + len(risky_shapes) + len(deleted_files)
-    if gfm_supported:
-        header = f"⚠️&nbsp;<strong>Risk checks:</strong> {total} finding(s) detected"
+    blocking_sensitive = len(sensitive_paths) - len(approved)
+    total = blocking_sensitive + len(risky_shapes) + len(deleted_files)
+    if has_findings:
+        header = (f"⚠️&nbsp;<strong>Risk checks:</strong> {total} finding(s) detected" if gfm_supported
+                  else f"### ⚠️ Risk checks: {total} finding(s) detected")
     else:
-        header = f"### ⚠️ Risk checks: {total} finding(s) detected"
+        header = ("✅&nbsp;<strong>Risk checks:</strong> approved sensitive path (host policy)" if gfm_supported
+                  else "### ✅ Risk checks: approved sensitive path (host policy)")
 
     details = []
     if sensitive_paths:
-        shown = [_markdown_code_span(item["file"]) for item in sensitive_paths[:MAX_FINDINGS_PER_CATEGORY]]
+        shown = []
+        for item in sensitive_paths[:MAX_FINDINGS_PER_CATEGORY]:
+            label = _markdown_code_span(item["file"])
+            if item.get("approved") is True:
+                label += " (approved sensitive path, host policy)"
+            shown.append(label)
         more = len(sensitive_paths) - len(shown)
         more_str = f" (+{more} more)" if more > 0 else ""
         if gfm_supported:

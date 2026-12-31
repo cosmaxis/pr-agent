@@ -77,10 +77,43 @@ def _risk_check(diff_files: list | None, risk_checks: Any) -> dict:
             risk_checks = None
     if not isinstance(risk_checks, dict) or not isinstance(risk_checks.get("has_findings"), bool):
         return _check("No sensitive paths or risky changes", False, "risk checks unavailable")
+    approved = risk_checks.get("approved_sensitive_paths")
+    if not isinstance(approved, list):
+        approved = []
     if risk_checks["has_findings"]:
+        # has_findings only counts non-allowlisted sensitive hits, risky shapes and deleted files.
         count = sum(len(risk_checks.get(key) or []) for key in ("sensitive_paths", "risky_shapes", "deleted_files"))
-        return _check("No sensitive paths or risky changes", False, f"{count} finding(s)")
+        approved_count = sum(1 for item in risk_checks.get("sensitive_paths") or []
+                             if isinstance(item, dict) and item.get("approved") is True)
+        count = max(count - approved_count, 0)
+        detail = f"{count} finding(s)"
+        if approved:
+            detail += f"; {_approved_sensitive_summary(approved)}"
+        return _check("No sensitive paths or risky changes", False, detail)
+    if approved:
+        return _check("No sensitive paths or risky changes", True,
+                      f"none blocking; {_approved_sensitive_summary(approved)}")
     return _check("No sensitive paths or risky changes", True, "none detected")
+
+
+def _approved_sensitive_summary(approved: list) -> str:
+    """Describe host-approved sensitive-path matches so the independent reviewer sees them."""
+    files = []
+    patterns = []
+    for item in approved:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("file") or "").strip()
+        if name and name not in files:
+            files.append(name)
+        pattern = str(item.get("pattern") or "").strip()
+        if pattern and pattern not in patterns:
+            patterns.append(pattern)
+    shown = ", ".join(files[:5])
+    if len(files) > 5:
+        shown += f" (+{len(files) - 5} more)"
+    suffix = f" [{', '.join(patterns)}]" if patterns else ""
+    return f"approved sensitive path (host policy): {shown}{suffix}"
 
 
 def count_changed_lines(diff_files: list | None) -> int | None:
