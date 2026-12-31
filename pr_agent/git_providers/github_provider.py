@@ -3209,6 +3209,19 @@ class GithubProvider(GitProvider):
             return ""
         return (login or "").strip().lower()
 
+    def _is_reviewer_self(self, login: str, self_login: str) -> bool:
+        """Whether a GitHub login is this deployment itself.
+
+        Fail closed: when the deployment's own login cannot be resolved, no non-human
+        (``[bot]``) login is trusted, because it could be the reviewer itself.
+        """
+        candidate = (login or "").strip().lower()
+        if not candidate:
+            return False
+        if self_login:
+            return candidate == self_login
+        return candidate.endswith("[bot]")
+
     def are_all_authors_human(self) -> bool | None:
         """Return whether the PR author and every commit author are human (not bot accounts).
 
@@ -3242,6 +3255,9 @@ class GithubProvider(GitProvider):
             if user_type == "user" and "[bot]" not in user_login.lower():
                 pass  # human opener
             elif user_type == "bot" and is_trusted_author_login(user_login):
+                if self._is_reviewer_self(user_login, self_login):
+                    get_logger().warning("Refusing to trust a bot login that may be the reviewer itself as a PR author")
+                    return False
                 accepted.append(f"opener {user_login.strip()}")
             else:
                 return False
@@ -3281,6 +3297,11 @@ class GithubProvider(GitProvider):
                     return False
                 if author_type == "bot":
                     if is_trusted_author_login(author_login):
+                        if self._is_reviewer_self(author_login, self_login):
+                            get_logger().warning(
+                                "Refusing to trust a bot login that may be the reviewer itself as a commit author"
+                            )
+                            return False
                         accepted.append(f"commit {author_login.strip()}")
                         continue
                     # A GitHub-linked Bot not on the login allowlist is never trusted,
@@ -3288,7 +3309,11 @@ class GithubProvider(GitProvider):
                     return False
                 if author_type != "user" or "[bot]" in author_login.lower():
                     return False
-                if git_author and presents_as_bot(name, email):
+                # A linked human User is trusted as before; only a bot-presenting name or a
+                # bot noreply address is refused. GitHub's private noreply address for a
+                # human (``<id>+<login>@users.noreply.github.com``) is not a bot identity.
+                if git_author and (name.strip().lower().endswith("[bot]")
+                                   or email.strip().lower().endswith("[bot]@users.noreply.github.com")):
                     return False
 
             self._trusted_non_human_authors = accepted

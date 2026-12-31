@@ -302,6 +302,58 @@ def test_human_commits_still_pass_and_bot_noreply_still_fails(allowlists):
     assert _provider(fake).are_all_authors_human() is False
 
 
+def test_linked_human_user_with_github_noreply_email_passes(allowlists):
+    """A linked human User keeps the base behaviour: GitHub's human noreply email is not a bot."""
+    allowlists.set("pr_reviewer.trusted_author_logins", "openbotgit[bot]")
+    for email in ("12345+octocat@users.noreply.github.com", "octocat@users.noreply.github.com"):
+        pr = _pr(commits=[_commit(author_type="User", author_login="octocat", email=email, name="Octocat")])
+        assert _provider(pr).are_all_authors_human() is True, email
+
+
+def test_linked_human_user_with_bot_name_still_fails(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_logins", "openbotgit[bot]")
+    pr = _pr(commits=[_commit(author_type="User", author_login="octocat", name="renovate[bot]")])
+    assert _provider(pr).are_all_authors_human() is False
+
+
+def test_self_approval_blocked_when_app_login_cannot_be_resolved(allowlists):
+    """Fail closed: an unresolved reviewer login trusts no bot login, even an allowlisted one."""
+    allowlists.set("pr_reviewer.trusted_author_logins", "cosmaxis-reviewer[bot],openbotgit[bot]")
+    for author_type, author_login, commits in (
+        (
+            "Bot",
+            "cosmaxis-reviewer[bot]",
+            [_commit(author_type="Bot", author_login="openbotgit[bot]")],
+        ),
+        (
+            "User",
+            "octocat",
+            [_commit(author_type="Bot", author_login="cosmaxis-reviewer[bot]")],
+        ),
+        (
+            "Bot",
+            "openbotgit[bot]",
+            [_commit(author_type="Bot", author_login="openbotgit[bot]")],
+        ),
+    ):
+        pr = _pr(author_type=author_type, author_login=author_login, commits=commits)
+        provider = _provider(pr, self_login="")
+        assert provider.are_all_authors_human() is False, (author_type, author_login)
+
+
+def test_unresolved_app_login_still_trusts_human_and_exact_email_authors(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_emails", "agent@openbot.local")
+    pr = _pr(
+        author_type="User",
+        author_login="octocat",
+        commits=[
+            _commit(author_type="User", author_login="octocat"),
+            _commit(author_type=None, email="agent@openbot.local"),
+        ],
+    )
+    assert _provider(pr, self_login="").are_all_authors_human() is True
+
+
 # ---------------------------------------------------------------------------
 # Group 2: approvable sensitive paths
 # ---------------------------------------------------------------------------

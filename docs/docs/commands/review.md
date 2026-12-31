@@ -763,7 +763,10 @@ behaviour described above.
 - `pr_reviewer.trusted_author_emails`: comma list of **exact** commit author emails trusted when the commit author
   is unlinked. There is no `@domain` wildcard: a domain-only entry never matches, a GitHub-linked Bot not on the
   login allowlist is never trusted via email, and a commit whose name or email presents as a bot (`[bot]` suffix or
-  bot noreply address) is never trusted this way.
+  bot noreply address) is never trusted this way. A GitHub-linked human `User` is trusted as before, including with
+  GitHub's human noreply address (`<id>+<login>@users.noreply.github.com`); a bot-presenting name or a
+  `[bot]@users.noreply.github.com` address still fails. When the reviewer app's own login cannot be resolved, no
+  `[bot]` login is trusted, because it could be the reviewer itself.
 - Self-approval is always refused: the reviewer app's own login (`_agent_login()`, `cosmaxis-reviewer[bot]`) is
   never trusted as opener or commit author, even if it is listed in `trusted_author_logins`; host-only config cannot
   clear this guard. Mixed author sets fail if any opener or commit author is ineligible. When a non-human author is
