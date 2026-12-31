@@ -4,6 +4,10 @@ These settings come from the PR-Agent host environment only (``PR_REVIEWER__TRUS
 ``PR_REVIEWER__TRUSTED_AUTHOR_EMAILS`` and ``PR_REVIEWER__APPROVABLE_SENSITIVE_PATHS``). They are listed
 as host-only in ``pr_agent.config_security`` so repository ``.pr_agent.toml`` files and comment arguments
 cannot set them. An empty or missing allowlist keeps the default fail-closed behaviour.
+
+``TRUSTED_AUTHOR_LOGINS`` holds exact GitHub bot logins (a trusted bot may open a PR or author a commit).
+``TRUSTED_AUTHOR_EMAILS`` holds exact commit-author emails for unlinked commits; there is no ``@domain``
+wildcard. The reviewer app's own login is never trusted (self-approval is blocked).
 """
 
 from __future__ import annotations

@@ -197,8 +197,8 @@ sensitive_paths = [".github/workflows/**", ".github/actions/**", ".gitlab-ci.yml
 extra_risky_shapes = [] # Custom regex patterns flagging risky changes in diff hunks. See docs/docs/commands/review.md
 # Host-only approval allowlists (env PR_REVIEWER__* only; repo .pr_agent.toml and comment args cannot set them).
 # Empty = current fail-closed behaviour: any bot/unlinked commit author or sensitive path vetoes a clean verdict.
-trusted_author_logins = "" # Comma list of GitHub bot logins allowed to author commits in a PR, e.g. "openbotgit[bot]".
-trusted_author_emails = "" # Comma list of commit author emails (or "@domain") allowed for unlinked commits.
+trusted_author_logins = "" # Comma list of exact GitHub bot logins trusted as PR opener or commit author, e.g. "openbotgit[bot]". The reviewer's own login is never trusted.
+trusted_author_emails = "" # Comma list of exact commit author emails for unlinked commits (no "@domain" wildcard; a bot name or bot noreply address never matches).
 approvable_sensitive_paths = "" # Comma list of sensitive-path globs whose hit does not by itself veto no_concerns_found.
 # general options
 publish_output_no_suggestions=true # Set to "false" if you only need the reviewer's remarks (not labels, not "security audit", etc.) and want to avoid noisy "No major issues detected" comments.

@@ -732,8 +732,10 @@ The model can only make the verdict more cautious: it can lower a clean verdict,
 - `Head is current with its base` (deterministic): requires the reviewed head to be current with its base for
   reviewed files. Unavailable staleness status fails closed.
 - `Human authors` (deterministic): requires all authors to be human. Bot/unlinked or unavailable author data fails
-  closed. A host may allowlist specific non-human commit authors with the host-only settings below; a bot or
-  `[bot]` PR author always fails.
+  closed. A host may allowlist specific non-human authors with the host-only settings below: an exact GitHub bot
+  login as PR opener or commit author, or an exact email for an unlinked commit. An unknown bot opener, a
+  domain-only email entry, a GitHub-linked bot not on the login allowlist, and the reviewer's own login (self
+  approval) all fail. The check row names any non-human author accepted under the host allowlist.
 - `No sensitive paths or risky changes` (deterministic): requires no findings from deterministic risk checks
   (`sensitive_paths`, risky diff shapes, deleted files). Unavailable risk-check data fails closed. A host may
   allowlist specific sensitive-path globs with the host-only setting below; allowlisted hits stay in the summary
@@ -755,11 +757,17 @@ These settings are read from the host environment only (`PR_REVIEWER__<KEY>`); r
 per-directory settings and comment arguments cannot set them. Leaving them empty keeps the strict fail-closed
 behaviour described above.
 
-- `pr_reviewer.trusted_author_logins`: comma list of GitHub bot logins trusted as commit authors (for example
-  `openbotgit[bot]`). Applies to `are_all_authors_human` only; the PR author must still be a human `User`.
-- `pr_reviewer.trusted_author_emails`: comma list of commit author emails, or `@domain` entries matched against the
-  exact email domain, trusted when the commit author is unlinked. A commit whose name ends in `[bot]` is never
-  trusted this way.
+- `pr_reviewer.trusted_author_logins`: comma list of **exact** GitHub bot logins trusted as PR opener or commit
+  author (for example `openbotgit[bot]`). The PR opener may be a human `User` (unchanged) or a GitHub `Bot` whose
+  exact login is listed; an unknown bot opener fails. Applies to `are_all_authors_human` only.
+- `pr_reviewer.trusted_author_emails`: comma list of **exact** commit author emails trusted when the commit author
+  is unlinked. There is no `@domain` wildcard: a domain-only entry never matches, a GitHub-linked Bot not on the
+  login allowlist is never trusted via email, and a commit whose name or email presents as a bot (`[bot]` suffix or
+  bot noreply address) is never trusted this way.
+- Self-approval is always refused: the reviewer app's own login (`_agent_login()`, `cosmaxis-reviewer[bot]`) is
+  never trusted as opener or commit author, even if it is listed in `trusted_author_logins`; host-only config cannot
+  clear this guard. Mixed author sets fail if any opener or commit author is ineligible. When a non-human author is
+  accepted under the allowlist, the author check row names it (`accepted under host allowlist (trusted authors)`).
 - `pr_reviewer.approvable_sensitive_paths`: comma list of sensitive-path globs whose hits no longer veto
   `no_concerns_found` on their own. The decision is made by file path against the allowlist, independent of which
   `sensitive_paths` glob matched first.
