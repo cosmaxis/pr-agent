@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
+from pr_agent.algo.comment_identity import PRCommandNoticeIdentity, comment_matches_identity
 from pr_agent.algo.pr_processing import FallbackEligibleError, retry_with_fallback_models
 from pr_agent.commands.pr_reviewer import PRReviewer
 from pr_agent.config_loader import get_settings
@@ -141,7 +142,8 @@ async def test_malformed_primary_then_valid_fallback_publishes_review_without_fa
 
 
 @pytest.mark.asyncio
-async def test_all_malformed_models_publish_one_failure_result(monkeypatch, fallback_models):
+async def test_all_malformed_models_publish_one_degraded_review(monkeypatch, fallback_models):
+    """CX-35 item 4: unparseable model output degrades to a COMMENTED note, not an aborted command."""
     progress_comment = MagicMock()
     git_provider = MagicMock()
     git_provider.get_files.return_value = ["app.py"]
@@ -164,10 +166,14 @@ async def test_all_malformed_models_publish_one_failure_result(monkeypatch, fall
         await reviewer.run()
 
     assert reviewer._get_prediction.await_args_list == [call("primary-model"), call("fallback-model")]
-    assert git_provider.publish_comment.call_args_list == [
-        call("Preparing review...", is_temporary=True),
-        call("Failed to review PR"),
-    ]
+    bodies = [call_args.args[0] for call_args in git_provider.publish_comment.call_args_list]
+    assert bodies[0] == "Preparing review..."
+    assert len(bodies) == 2
+    assert "could not be parsed" in bodies[1]
+    assert "not valid YAML" in bodies[1]
+    assert "Failed to review PR" not in bodies[1]
+    assert comment_matches_identity(bodies[1], PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value)
+    assert reviewer._review_degraded is True
     git_provider.remove_comment.assert_called_once_with(progress_comment)
 
 

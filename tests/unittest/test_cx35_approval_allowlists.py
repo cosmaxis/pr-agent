@@ -476,3 +476,129 @@ def test_verdict_counts_blocking_findings_not_hand_built_approved_list(allowlist
     assert check["passed"] is False
     assert check["detail"].startswith("1 finding(s)")
     assert "approved sensitive path (host policy)" in check["detail"]
+
+
+# ---------------------------------------------------------------------------
+# Group 4: review YAML parsing tolerance and degrade-to-COMMENTED (PATCH-SPEC item 4)
+# ---------------------------------------------------------------------------
+
+_COLON_PROSE_REVIEW = """review:
+  estimated_effort_to_review_[1-5]: 2
+  risk_level: low
+  merge_recommendation: needs_review
+  relevant_tests: No
+  key_issues_to_review:
+    - relevant_file: .github/workflows/ci.yml
+      issue_header: Merge Queue Bypass
+      issue_content: The `changes` job only checks out when `github.event_name == 'pull_request'`.
+        On `merge_group` the checkout is skipped, so `mobile` is only set by the early-exit branch
+        and a refactor could break it silently.
+      start_line: 25
+      end_line: 30
+    - relevant_file: .github/workflows/ci.yml
+      issue_header: Merge queue concurrency
+      issue_content: The concurrency group for `merge_group` uses `github.sha`, which is unique per
+        queue entry, so `cancel-in-progress: true` never cancels anything in the merge queue.
+        Consider keying on the PR number.
+      start_line: 12
+      end_line: 12
+  security_concerns: No
+"""
+
+
+def test_unquoted_colon_prose_in_issue_content_parses():
+    """The real csnote #53 failure: `cancel-in-progress: true` inside unquoted issue_content."""
+    from pr_agent.commands.pr_reviewer import PRReviewer
+
+    data = PRReviewer._load_review_yaml(_COLON_PROSE_REVIEW)
+    review = data["review"]
+    assert review["risk_level"] == "low"
+    assert review["merge_recommendation"] == "needs_review"
+    issues = review["key_issues_to_review"]
+    assert len(issues) == 2
+    assert "cancel-in-progress: true" in issues[1]["issue_content"]
+    assert "never cancels anything in the merge queue" in issues[1]["issue_content"]
+
+
+def test_quoting_repair_leaves_valid_yaml_untouched():
+    from pr_agent.algo.utils import _quote_colon_prose_scalars
+
+    valid = "review:\n  issue_content: |\n    line one\n    line two\n  score: 8\n"
+    assert _quote_colon_prose_scalars(valid) is None
+
+
+def test_review_prompt_requires_quoting_prose_fields():
+    from pr_agent.config_loader import get_settings
+
+    system = get_settings().pr_review_prompt.system
+    assert "Quote every prose field" in system
+    assert "block scalar" in system
+
+
+def test_unparseable_review_degrades_to_commented_notice(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from pr_agent.algo.comment_identity import PRCommandNoticeIdentity, comment_matches_identity
+    from pr_agent.algo.run_details import init_run_details
+    from pr_agent.commands.pr_reviewer import PRReviewer
+    from pr_agent.git_providers.git_provider import IncrementalPR
+
+    settings = get_settings()
+    monkeypatch.setitem(settings.config, "publish_output", True)
+    monkeypatch.setitem(settings.config, "is_auto_command", False)
+    monkeypatch.setitem(settings.config, "propagate_command_errors", False)
+    monkeypatch.setitem(settings.pr_reviewer, "per_commit_review", False)
+    monkeypatch.setitem(settings.pr_reviewer, "publish_review_failure_comment", True)
+    monkeypatch.setitem(settings.config, "enable_auto_approval", True)
+
+    init_run_details()
+    provider = MagicMock()
+    provider.get_files.return_value = ["app.py"]
+    provider.publish_comment.return_value = MagicMock()
+    provider.auto_approve = MagicMock(return_value=True)
+    provider.revoke_auto_approval = MagicMock(return_value=True)
+
+    reviewer = PRReviewer.__new__(PRReviewer)
+    reviewer.git_provider = provider
+    reviewer.pr_url = "https://example.test/pull/1"
+    reviewer.incremental = IncrementalPR(False)
+    reviewer.remaining_files_list = []
+    reviewer.vars = {}
+    reviewer.prediction = None
+    reviewer._review_state_result = None
+    reviewer._review_state_blocked = False
+    reviewer._review_state_block_reason = None
+    reviewer._review_state_preserved = False
+
+    from pr_agent.commands.pr_reviewer import UnparseableReviewOutputError
+
+    async def fake_retry(prepare_fn, model_type=None, git_provider=None):
+        # Mirrors retry_with_fallback_models wrapping the last error with a cause chain.
+        cause = UnparseableReviewOutputError("model response did not contain a non-empty review mapping")
+        raise Exception("Failed to generate prediction with any model") from cause
+
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.extract_and_cache_pr_tickets", AsyncMock())
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.retry_with_fallback_models", fake_retry)
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.get_pr_diff", lambda *a, **k: "diff")
+    monkeypatch.setattr(
+        "pr_agent.commands.pr_reviewer.fit_related_tickets_to_prompt_budget",
+        lambda _pr, raw_vars, _system, _user, _model, **_kwargs: (raw_vars, reviewer.token_handler),
+    )
+
+    asyncio.run(reviewer.run())
+
+    bodies = [
+        call.args[0] for call in provider.publish_comment.call_args_list
+        if not call.kwargs.get("is_temporary")
+    ]
+    assert not any("Failed to review PR" in body for body in bodies)
+    assert len(bodies) == 1
+    assert comment_matches_identity(bodies[0], PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value)
+    assert "could not be parsed" in bodies[0]
+    assert "not valid YAML" in bodies[0]
+    assert reviewer._review_degraded is True
+    # Approvals stay fail-closed: no approval is submitted and an earlier one is withdrawn.
+    provider.auto_approve.assert_not_called()
+    reasons = [call.args[0] for call in provider.revoke_auto_approval.call_args_list]
+    assert any("did not complete" in reason for reason in reasons)

@@ -177,6 +177,21 @@ _REVIEW_FAILURE_REASONS = (
     ),
 )
 _REVIEW_FAILURE_HEADING = "Failed to review PR"
+_DEGRADED_REVIEW_HEADING = "PR review output could not be parsed"
+_DEGRADED_REVIEW_NOTE = (
+    "_{bot_name} could not parse the model's review output as YAML, so this run publishes no findings "
+    "and does not approve the pull request. Re-run `/review` or push a new commit._"
+)
+_DEGRADED_REVIEW_BODY = (
+    f"## {_DEGRADED_REVIEW_HEADING}\n\n"
+    "The model's review response was not valid YAML, so no findings are shown and no approval is given. "
+    "This is a degraded, non-authoritative result: the previous review state was left unchanged. "
+    "Re-run `/review` or push a new commit to review again.\n"
+)
+
+
+class UnparseableReviewOutputError(FallbackEligibleError):
+    """The model returned no review mapping that could be parsed as YAML."""
 _REVIEW_FAILURE_REASON_PREFIX = "**Reason:** "
 _UNLOADED_COMMITS_DETAIL = "The changes of these commits could not be loaded: "
 _UNKNOWN_REVIEW_FAILURE_REASON = (
@@ -604,6 +619,29 @@ class PRReviewer:
                 self.git_provider.remove_comment(comment)
             except Exception as e:
                 get_logger().warning(f"Failed to remove an earlier review failure notice, error: {e}")
+        try:
+            degraded = list(self._degraded_review_notices())
+        except Exception as e:
+            get_logger().warning(f"Failed to look for earlier degraded review notes, error: {e}")
+            return
+        for comment in degraded:
+            try:
+                self.git_provider.remove_comment(comment)
+            except Exception as e:
+                get_logger().warning(f"Failed to remove an earlier degraded review note, error: {e}")
+
+    def _degraded_review_notices(self):
+        """Yield degraded-review notes this agent wrote, newest first."""
+        identity = PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value
+        for comment, _body in GitProvider._iter_persistent_comments(
+                self.git_provider, [identity], identity_marker=identity):
+            try:
+                authored = self.git_provider.is_comment_authored_by_pr_agent(comment)
+            except Exception as e:
+                get_logger().warning(f"Skipping a degraded review note whose author cannot be verified, error: {e}")
+                continue
+            if authored:
+                yield comment
 
     async def _run_per_commit(self) -> None:
         init_run_details()
@@ -932,6 +970,11 @@ class PRReviewer:
                                                  git_provider=self.git_provider)
             except Exception as error:
                 if not self._merge_cached_review_chunks():
+                    if self._degrade_unparseable_review(error):
+                        # A degraded run is not a completed review: it must not remove its own
+                        # note in the finally block and must not record a command failure.
+                        self._review_done = True
+                        return None
                     raise
                 partial_review_error = error
                 get_logger().warning("Fallback models exhausted; publishing successful review chunks")
@@ -1155,6 +1198,42 @@ class PRReviewer:
                 raise partial_review_error
             if review_completed and not review_failed and self._structured_review_data is not None:
                 write_review_json_output(self._structured_review_data)
+
+    def _degrade_unparseable_review(self, error: Exception) -> bool:
+        """Publish a degraded, non-authoritative review note instead of aborting the command.
+
+        When the model returned text that is not a YAML review mapping (for example prose
+        containing an unquoted colon), the review cannot show findings and must not approve.
+        The run still completes as a normal COMMENTED review carrying an unparseable-output
+        note, so the PR gets a visible result instead of ``Failed to review PR``. Approval
+        stays fail-closed: no merge verdict is computed, so auto-approval withdraws any
+        earlier approval.
+        """
+        current = error
+        seen = set()
+        unparseable = False
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if isinstance(current, UnparseableReviewOutputError):
+                unparseable = True
+                break
+            current = current.__cause__ or current.__context__
+        if not unparseable:
+            return False
+        get_logger().warning("Review output could not be parsed; publishing a degraded COMMENTED review",
+                             artifact={"error": error})
+        self._review_degraded = True
+        if not get_settings().config.publish_output:
+            return True
+        body = add_comment_identity(
+            _DEGRADED_REVIEW_BODY, PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value, self.git_provider)
+        try:
+            self.git_provider.publish_comment(body)
+            self._review_output_touched = True
+            self._review_published = True
+        except Exception as publish_error:
+            get_logger().exception(f"Failed to publish the degraded review note, error: {publish_error}")
+        return True
 
     def _review_finding_state_enabled(self) -> bool:
         settings = get_settings()
@@ -2067,7 +2146,7 @@ class PRReviewer:
         """Parse one prediction and require the minimum publishable review shape."""
         data = cls._load_review_yaml(prediction)
         if not isinstance(data, dict) or not isinstance(data.get("review"), dict) or not data["review"]:
-            raise FallbackEligibleError(f"{source} did not contain a non-empty review mapping")
+            raise UnparseableReviewOutputError(f"{source} did not contain a non-empty review mapping")
         return data
 
     def _incremental_unfiltered_files(self) -> list | None:
