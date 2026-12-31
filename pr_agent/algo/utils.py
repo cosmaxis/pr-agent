@@ -1633,13 +1633,32 @@ def _quote_colon_prose_scalars(response_text: str) -> str | None:
     lines = response_text.split("\n")
     changed = False
     out: list[str] = []
+    # Indent of the key that opened a block scalar (| or >), or None outside one. Lines
+    # indented deeper than that key are literal content and must never be rewritten.
+    block_scalar_indent: int | None = None
     for line in lines:
+        if block_scalar_indent is not None:
+            stripped = line.strip()
+            if not stripped:
+                out.append(line)
+                continue
+            if len(line) - len(line.lstrip(" ")) > block_scalar_indent:
+                out.append(line)
+                continue
+            block_scalar_indent = None
         match = _PROSE_KEY_LINE_RE.match(line)
         if not match:
             out.append(line)
             continue
         value = match.group("value").rstrip()
-        if not value or value.startswith(_YAML_SPECIAL_VALUE_STARTS) or value.endswith(":"):
+        if not value:
+            out.append(line)
+            continue
+        if value.startswith(("|", ">")):
+            block_scalar_indent = len(match.group("indent")) + (len(match.group("prefix") or ""))
+            out.append(line)
+            continue
+        if value.startswith(_YAML_SPECIAL_VALUE_STARTS) or value.endswith(":"):
             out.append(line)
             continue
         # Only quote when the value itself carries a colon-space on this line, which is what

@@ -598,3 +598,22 @@ def test_unparseable_review_degrades_to_commented_notice(monkeypatch):
     provider.auto_approve.assert_not_called()
     reasons = [call.args[0] for call in provider.revoke_auto_approval.call_args_list]
     assert any("did not complete" in reason for reason in reasons)
+
+
+def test_colon_quoting_never_rewrites_block_scalar_content():
+    """Codex P2: content lines inside a | block scalar must stay byte-identical."""
+    from pr_agent.algo.utils import _quote_colon_prose_scalars
+
+    doc = (
+        "review:\n"
+        "  key_issues_to_review:\n"
+        "    - existing_code: |\n"
+        '        run: echo "a: b"\n'
+        "        case x: y\n"
+        "      issue_content: The job uses `cancel-in-progress: true` here.\n"
+    )
+    fixed = _quote_colon_prose_scalars(doc)
+    assert fixed is not None
+    assert '        run: echo "a: b"\n' in fixed
+    assert "        case x: y\n" in fixed
+    assert 'issue_content: "The job uses `cancel-in-progress: true` here."' in fixed
