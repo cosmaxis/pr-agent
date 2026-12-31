@@ -166,13 +166,13 @@ async def test_all_malformed_models_publish_one_degraded_review(monkeypatch, fal
         await reviewer.run()
 
     assert reviewer._get_prediction.await_args_list == [call("primary-model"), call("fallback-model")]
-    bodies = [call_args.args[0] for call_args in git_provider.publish_comment.call_args_list]
-    assert bodies[0] == "Preparing review..."
-    assert len(bodies) == 2
-    assert "could not be parsed" in bodies[1]
-    assert "not valid YAML" in bodies[1]
-    assert "Failed to review PR" not in bodies[1]
-    assert comment_matches_identity(bodies[1], PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value)
+    assert [call_args.args[0] for call_args in git_provider.publish_comment.call_args_list] == ["Preparing review..."]
+    bodies = [call_args.args[0] for call_args in git_provider.publish_review_notice.call_args_list]
+    assert len(bodies) == 1
+    assert "could not be parsed" in bodies[0]
+    assert "not valid YAML" in bodies[0]
+    assert "Failed to review PR" not in bodies[0]
+    assert comment_matches_identity(bodies[0], PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value)
     assert reviewer._review_degraded is True
     git_provider.remove_comment.assert_called_once_with(progress_comment)
 

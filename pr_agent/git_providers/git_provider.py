@@ -1136,6 +1136,15 @@ class GitProvider(ABC):
     def publish_command_failure(self, command: str, message: str):
         """Report that `command` ("describe", "improve") failed. Providers with per-command outputs override this."""
         return self.publish_comment(message)
+    def publish_review_notice(self, pr_comment: str) -> bool:
+        """Publish a non-authoritative review notice (for example a degraded review).
+
+        The default is a conversation comment. Providers with a formal review object
+        (GitHub) override this so the notice appears in the review list as COMMENTED.
+        """
+        self.publish_comment(pr_comment)
+        return True
+
 
     def should_publish_review_as_thread(self) -> bool:
         return False

@@ -1661,6 +1661,11 @@ def _quote_colon_prose_scalars(response_text: str) -> str | None:
         if value.startswith(_YAML_SPECIAL_VALUE_STARTS) or value.endswith(":"):
             out.append(line)
             continue
+        # An inline YAML comment (" # ...") is not part of the value. Quoting it would fold the
+        # comment text into the scalar, so leave such lines for the normal parse/fallback path.
+        if " #" in value:
+            out.append(line)
+            continue
         # Only quote when the value itself carries a colon-space on this line, which is what
         # YAML misreads as a nested mapping. Multi-line plain scalars and nested mappings are
         # left untouched so an already-valid document is never rewritten.

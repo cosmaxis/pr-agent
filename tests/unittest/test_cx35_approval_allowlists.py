@@ -760,10 +760,7 @@ def test_unparseable_review_degrades_to_commented_notice(monkeypatch):
 
     asyncio.run(reviewer.run())
 
-    bodies = [
-        call.args[0] for call in provider.publish_comment.call_args_list
-        if not call.kwargs.get("is_temporary")
-    ]
+    bodies = [call.args[0] for call in provider.publish_review_notice.call_args_list]
     assert not any("Failed to review PR" in body for body in bodies)
     assert len(bodies) == 1
     assert comment_matches_identity(bodies[0], PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value)
@@ -793,3 +790,80 @@ def test_colon_quoting_never_rewrites_block_scalar_content():
     assert '        run: echo "a: b"\n' in fixed
     assert "        case x: y\n" in fixed
     assert 'issue_content: "The job uses `cancel-in-progress: true` here."' in fixed
+
+
+def test_provider_posts_degraded_notice_as_commented_review_on_reviewed_head(allowlists):
+    """QA finding: the degraded note must be a formal COMMENTED review on the reviewed head."""
+    from pr_agent.algo.comment_identity import PRCommandNoticeIdentity, comment_matches_identity
+
+    provider = GithubProvider.__new__(GithubProvider)
+    provider.max_comment_chars = 65000
+    provider.issue_main = None
+    provider._pr_revision_loaded = ("reviewed123", "base123", 3)
+    provider._get_repo = lambda: SimpleNamespace(get_commit=lambda sha: SimpleNamespace(sha=sha))
+    created = {}
+
+    def create_review(**kwargs):
+        created.update(kwargs)
+        return SimpleNamespace(state="COMMENTED")
+
+    provider.pr = SimpleNamespace(
+        create_review=create_review,
+        create_issue_comment=lambda body: SimpleNamespace(body=body),
+    )
+    body = "## PR review output could not be parsed\n\n<!-- pr-agent:review:unparseable -->\n"
+
+    assert provider.publish_review_notice(body) is True
+    assert created["event"] == "COMMENT"
+    assert created["commit"].sha == "reviewed123"
+    assert comment_matches_identity(created["body"], PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value)
+
+
+def test_provider_degrades_to_comment_when_review_api_refuses(allowlists):
+    """A GitHub review API refusal must not lose the note: it falls back to an issue comment."""
+    from github import GithubException
+
+    provider = GithubProvider.__new__(GithubProvider)
+    provider.max_comment_chars = 65000
+    provider.issue_main = None
+    provider._pr_revision_loaded = ("reviewed123", "base123", 3)
+    provider._get_repo = lambda: SimpleNamespace(get_commit=lambda sha: SimpleNamespace(sha=sha))
+    comments = []
+
+    def create_review(**_kwargs):
+        raise GithubException(422, {"message": "Validation Failed"}, {})
+
+    provider.pr = SimpleNamespace(
+        create_review=create_review,
+        create_issue_comment=lambda body: comments.append(body) or SimpleNamespace(body=body),
+    )
+
+    assert provider.publish_review_notice("## degraded\n\nnote") is True
+    assert comments == ["## degraded\n\nnote"]
+
+
+def test_provider_revoke_still_dismisses_auto_approval_after_degraded_notice(allowlists):
+    """Withdrawal behaviour is preserved: an earlier PR-Agent approval is dismissed."""
+    provider = GithubProvider.__new__(GithubProvider)
+    provider.max_comment_chars = 65000
+    provider.issue_main = None
+    provider._pr_revision_loaded = ("reviewed123", "base123", 3)
+    provider._get_repo = lambda: SimpleNamespace(get_commit=lambda sha: SimpleNamespace(sha=sha))
+    provider.pr = SimpleNamespace(create_review=lambda **_kwargs: SimpleNamespace(state="COMMENTED"))
+    dismissed = []
+
+    class _Review:
+        state = "APPROVED"
+        body = "<!-- pr-agent:review:auto-approval -->"
+        user = SimpleNamespace(login="cosmaxis-reviewer[bot]")
+
+        def dismiss(self, reason):
+            dismissed.append(reason)
+
+    provider.pr.get_reviews = lambda: [_Review()]
+    provider._deployment_type = lambda: "app"
+    provider._agent_login = lambda: "cosmaxis-reviewer[bot]"
+
+    assert provider.revoke_auto_approval(
+        "cosmaxis-reviewer[bot] withdrew its approval: the review did not complete.") is True
+    assert dismissed and "did not complete" in dismissed[0]

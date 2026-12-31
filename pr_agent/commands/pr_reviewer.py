@@ -1228,7 +1228,11 @@ class PRReviewer:
         body = add_comment_identity(
             _DEGRADED_REVIEW_BODY, PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value, self.git_provider)
         try:
-            self.git_provider.publish_comment(body)
+            publish_notice = getattr(self.git_provider, "publish_review_notice", None)
+            if callable(publish_notice):
+                publish_notice(body)
+            else:
+                self.git_provider.publish_comment(body)
             self._review_output_touched = True
             self._review_published = True
         except Exception as publish_error:

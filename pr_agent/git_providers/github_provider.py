@@ -1351,6 +1351,42 @@ class GithubProvider(GitProvider):
         self.pr.comments_list.append(response)
         return response
 
+    def publish_review_notice(self, pr_comment: str) -> bool:
+        """Publish a degraded/non-authoritative review notice as a formal COMMENTED review.
+
+        The notice is pinned to the reviewed head SHA so it shows in the review list as
+        COMMENTED, not only as a conversation comment. When the head cannot be resolved or
+        the review API refuses, the note falls back to a normal issue comment.
+        """
+        if not getattr(self, "pr", None):
+            self.publish_comment(pr_comment)
+            return True
+        reviewed_head_sha = None
+        revision = getattr(self, "_pr_revision_loaded", None)
+        if isinstance(revision, tuple) and revision:
+            reviewed_head_sha = revision[0]
+        if not reviewed_head_sha:
+            last = getattr(self, "last_commit_id", None)
+            if isinstance(last, str):
+                reviewed_head_sha = last
+            else:
+                reviewed_head_sha = getattr(last, "sha", None)
+        if not isinstance(reviewed_head_sha, str) or not reviewed_head_sha:
+            self.publish_comment(pr_comment)
+            return True
+        body = self._publishable_comment(pr_comment)
+        try:
+            commit = self._get_repo().get_commit(reviewed_head_sha)
+            self.pr.create_review(event="COMMENT", commit=commit, body=body)
+            return True
+        except (GithubException, RequestException, AttributeError) as e:
+            get_logger().warning(
+                f"Failed to publish the review notice as a COMMENTED review, falling back to a comment, error: {e}"
+            )
+            self.publish_comment(pr_comment)
+            return True
+
+
     def publish_inline_comment(self, body: str, relevant_file: str, relevant_line_in_file: str,
                                original_suggestion=None):
         body = self.limit_output_characters(body, self.max_comment_chars)
