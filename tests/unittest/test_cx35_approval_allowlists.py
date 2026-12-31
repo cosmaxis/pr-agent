@@ -37,6 +37,8 @@ ALLOWLIST_KEYS = (
     "pr_reviewer.trusted_author_logins",
     "pr_reviewer.trusted_author_emails",
     "pr_reviewer.approvable_sensitive_paths",
+    # Tests may narrow sensitive_paths to exercise glob ordering; restore it with the allowlists.
+    "pr_reviewer.sensitive_paths",
 )
 
 
