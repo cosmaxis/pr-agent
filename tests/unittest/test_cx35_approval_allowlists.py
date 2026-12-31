@@ -490,16 +490,12 @@ _COLON_PROSE_REVIEW = """review:
   key_issues_to_review:
     - relevant_file: .github/workflows/ci.yml
       issue_header: Merge Queue Bypass
-      issue_content: The `changes` job only checks out when `github.event_name == 'pull_request'`.
-        On `merge_group` the checkout is skipped, so `mobile` is only set by the early-exit branch
-        and a refactor could break it silently.
+      issue_content: The `changes` job skips checkout on merge_group.
       start_line: 25
       end_line: 30
     - relevant_file: .github/workflows/ci.yml
       issue_header: Merge queue concurrency
-      issue_content: The concurrency group for `merge_group` uses `github.sha`, which is unique per
-        queue entry, so `cancel-in-progress: true` never cancels anything in the merge queue.
-        Consider keying on the PR number.
+      issue_content: The group keys on `github.sha`, so `cancel-in-progress: true` never cancels the queue.
       start_line: 12
       end_line: 12
   security_concerns: No
@@ -517,7 +513,7 @@ def test_unquoted_colon_prose_in_issue_content_parses():
     issues = review["key_issues_to_review"]
     assert len(issues) == 2
     assert "cancel-in-progress: true" in issues[1]["issue_content"]
-    assert "never cancels anything in the merge queue" in issues[1]["issue_content"]
+    assert "never cancels the queue" in issues[1]["issue_content"]
 
 
 def test_quoting_repair_leaves_valid_yaml_untouched():

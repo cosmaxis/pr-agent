@@ -1633,42 +1633,25 @@ def _quote_colon_prose_scalars(response_text: str) -> str | None:
     lines = response_text.split("\n")
     changed = False
     out: list[str] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
+    for line in lines:
         match = _PROSE_KEY_LINE_RE.match(line)
         if not match:
             out.append(line)
-            i += 1
             continue
         value = match.group("value").rstrip()
         if not value or value.startswith(_YAML_SPECIAL_VALUE_STARTS) or value.endswith(":"):
             out.append(line)
-            i += 1
             continue
-        # A plain scalar may continue on following lines that are indented deeper than the key.
-        indent = len(match.group("indent")) + (len(match.group("prefix") or ""))
-        continuation = []
-        j = i + 1
-        while j < len(lines):
-            nxt = lines[j]
-            if not nxt.strip():
-                break
-            nxt_indent = len(nxt) - len(nxt.lstrip(" "))
-            if nxt_indent <= indent:
-                break
-            continuation.append(nxt.strip())
-            j += 1
-        folded = " ".join([value, *continuation]) if continuation else value
-        if ": " not in folded and not folded.endswith(":"):
+        # Only quote when the value itself carries a colon-space on this line, which is what
+        # YAML misreads as a nested mapping. Multi-line plain scalars and nested mappings are
+        # left untouched so an already-valid document is never rewritten.
+        if ": " not in value:
             out.append(line)
-            i += 1
             continue
-        escaped = folded.replace("\\", "\\\\").replace('"', '\\"')
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
         prefix = match.group("indent") + (match.group("prefix") or "")
         out.append(f'{prefix}{match.group("key")}: "{escaped}"')
         changed = True
-        i = j
     return "\n".join(out) if changed else None
 
 
