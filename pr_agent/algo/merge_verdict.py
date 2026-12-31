@@ -63,6 +63,19 @@ def _staleness_check(git_provider: Any) -> dict:
 def _authors_check(git_provider: Any) -> dict:
     human = _read_provider_check(git_provider, "are_all_authors_human")
     if human is True:
+        accepted = []
+        getter = getattr(git_provider, "trusted_non_human_authors", None)
+        if callable(getter):
+            try:
+                accepted = [str(item) for item in (getter() or []) if str(item).strip()]
+            except Exception:
+                accepted = []
+        if accepted:
+            shown = ", ".join(accepted[:6])
+            if len(accepted) > 6:
+                shown += f" (+{len(accepted) - 6} more)"
+            return _check("Human authors", True,
+                          f"accepted under host allowlist (trusted authors): {shown}")
         return _check("Human authors", True, "all authors are human")
     if human is False:
         return _check("Human authors", False, "bot or unlinked author")

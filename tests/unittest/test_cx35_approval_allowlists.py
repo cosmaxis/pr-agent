@@ -53,9 +53,10 @@ def allowlists():
     restore_settings(snapshot)
 
 
-def _provider(pr):
+def _provider(pr, self_login="cosmaxis-reviewer[bot]"):
     provider = GithubProvider.__new__(GithubProvider)
     provider.pr = pr
+    provider._agent_login = lambda: self_login
     return provider
 
 
@@ -101,6 +102,54 @@ def test_allowlisted_bot_login_passes(allowlists):
     assert _provider(pr).are_all_authors_human() is True
 
 
+def test_allowlisted_bot_pr_opener_passes_with_allowlisted_commit(allowlists):
+    """Owner decision: a trusted bot may open the PR and author its commits."""
+    allowlists.set("pr_reviewer.trusted_author_logins", "openbotgit[bot]")
+    pr = _pr(
+        author_type="Bot",
+        author_login="openbotgit[bot]",
+        commits=[_commit(author_type="Bot", author_login="openbotgit[bot]")],
+    )
+    provider = _provider(pr)
+    assert provider.are_all_authors_human() is True
+    assert provider.trusted_non_human_authors() == ["opener openbotgit[bot]", "commit openbotgit[bot]"]
+
+
+def test_human_opener_with_allowlisted_bot_commit_passes(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_logins", "openbotgit[bot]")
+    pr = _pr(
+        author_type="User",
+        author_login="octocat",
+        commits=[_commit(author_type="Bot", author_login="openbotgit[bot]")],
+    )
+    provider = _provider(pr)
+    assert provider.are_all_authors_human() is True
+    assert provider.trusted_non_human_authors() == ["commit openbotgit[bot]"]
+
+
+def test_unknown_bot_opener_fails(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_logins", "openbotgit[bot]")
+    pr = _pr(
+        author_type="Bot",
+        author_login="dependabot[bot]",
+        commits=[_commit(author_type="User", author_login="octocat")],
+    )
+    assert _provider(pr).are_all_authors_human() is False
+
+
+def test_mixed_eligible_and_ineligible_authors_fail(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_logins", "openbotgit[bot]")
+    pr = _pr(
+        author_type="Bot",
+        author_login="openbotgit[bot]",
+        commits=[
+            _commit(author_type="Bot", author_login="openbotgit[bot]"),
+            _commit(author_type="Bot", author_login="dependabot[bot]"),
+        ],
+    )
+    assert _provider(pr).are_all_authors_human() is False
+
+
 def test_allowlisted_bot_login_is_case_insensitive_and_trimmed(allowlists):
     allowlists.set("pr_reviewer.trusted_author_logins", " OpenBotGit[BOT] , other[bot]")
     pr = _pr(commits=[_commit(author_type="Bot", author_login="openbotgit[bot]")])
@@ -113,10 +162,35 @@ def test_unknown_bot_login_still_fails(allowlists):
     assert _provider(pr).are_all_authors_human() is False
 
 
-def test_allowlisted_email_domain_passes_for_unlinked_author(allowlists):
+def test_email_domain_entry_is_not_trusted(allowlists):
+    """No @domain wildcard: a domain-only entry never trusts an unlinked author."""
     allowlists.set("pr_reviewer.trusted_author_emails", "@openbot.local")
+    assert trusted_author_emails() == ()
     pr = _pr(commits=[_commit(author_type=None, email="agent-e8bd@openbot.local")])
-    assert _provider(pr).are_all_authors_human() is True
+    assert _provider(pr).are_all_authors_human() is False
+
+
+def test_github_linked_unknown_bot_with_allowlisted_email_fails(allowlists):
+    """A GitHub-linked Bot not on the login allowlist is never trusted via its email."""
+    allowlists.set("pr_reviewer.trusted_author_emails", "agent@openbot.local")
+    pr = _pr(
+        commits=[
+            _commit(author_type="Bot", author_login="dependabot[bot]", email="agent@openbot.local"),
+        ]
+    )
+    assert _provider(pr).are_all_authors_human() is False
+
+
+def test_unlinked_author_with_bot_name_fails_even_with_allowlisted_email(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_emails", "agent@openbot.local")
+    pr = _pr(commits=[_commit(author_type=None, email="agent@openbot.local", name="dependabot[bot]")])
+    assert _provider(pr).are_all_authors_human() is False
+
+
+def test_unlinked_author_with_bot_noreply_email_fails(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_emails", "agent@users.noreply.github.com")
+    pr = _pr(commits=[_commit(author_type=None, email="agent@users.noreply.github.com", name="Agent")])
+    assert _provider(pr).are_all_authors_human() is False
 
 
 def test_allowlisted_email_exact_address_passes(allowlists):
@@ -127,22 +201,72 @@ def test_allowlisted_email_exact_address_passes(allowlists):
     assert _provider(other).are_all_authors_human() is False
 
 
-def test_email_domain_match_is_exact_not_suffix(allowlists):
-    allowlists.set("pr_reviewer.trusted_author_emails", "@openbot.local")
+def test_email_match_is_exact_not_domain_or_suffix(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_emails", "agent@openbot.local")
     pr = _pr(commits=[_commit(author_type=None, email="agent@evil-openbot.local")])
     assert _provider(pr).are_all_authors_human() is False
     sub = _pr(commits=[_commit(author_type=None, email="agent@sub.openbot.local")])
     assert _provider(sub).are_all_authors_human() is False
+    exact = _pr(commits=[_commit(author_type=None, email="agent@openbot.local")])
+    assert _provider(exact).are_all_authors_human() is True
 
 
 def test_unlinked_non_allowlisted_email_fails(allowlists):
-    allowlists.set("pr_reviewer.trusted_author_emails", "@openbot.local")
+    allowlists.set("pr_reviewer.trusted_author_emails", "agent@openbot.local")
     pr = _pr(commits=[_commit(author_type=None, email="unknown@nowhere.local")])
     assert _provider(pr).are_all_authors_human() is False
 
 
-def test_bot_pr_author_always_fails_even_if_allowlisted(allowlists):
+def test_self_approval_blocked_for_opener_even_if_allowlisted(allowlists):
+    """The reviewer app's own login is never trusted, even when listed in the host allowlist."""
+    allowlists.set("pr_reviewer.trusted_author_logins", "cosmaxis-reviewer[bot],openbotgit[bot]")
+    pr = _pr(
+        author_type="Bot",
+        author_login="cosmaxis-reviewer[bot]",
+        commits=[_commit(author_type="Bot", author_login="openbotgit[bot]")],
+    )
+    provider = _provider(pr, self_login="cosmaxis-reviewer[bot]")
+    assert provider.are_all_authors_human() is False
+
+
+def test_self_approval_blocked_for_commit_author_even_if_allowlisted(allowlists):
+    allowlists.set("pr_reviewer.trusted_author_logins", "cosmaxis-reviewer[bot]")
+    pr = _pr(
+        author_type="User",
+        author_login="octocat",
+        commits=[_commit(author_type="Bot", author_login="cosmaxis-reviewer[bot]")],
+    )
+    provider = _provider(pr, self_login="cosmaxis-reviewer[bot]")
+    assert provider.are_all_authors_human() is False
+
+
+def test_self_approval_guard_cannot_be_configured_away(allowlists):
+    """Host-only config cannot clear the self-approval guard: the setting is not consulted."""
+    allowlists.set("pr_reviewer.trusted_author_logins", "cosmaxis-reviewer[bot]")
+    assert is_trusted_author_login("cosmaxis-reviewer[bot]") is True
+    pr = _pr(author_type="Bot", author_login="cosmaxis-reviewer[bot]", commits=[])
+    assert _provider(pr, self_login="cosmaxis-reviewer[bot]").are_all_authors_human() is False
+
+
+def test_stale_head_and_failed_or_pending_ci_veto_approval(allowlists):
+    """Even with an allowlisted trusted author, stale head and CI gates still veto."""
     allowlists.set("pr_reviewer.trusted_author_logins", "openbotgit[bot]")
+    diff = [_file("app.py")]
+    for ci, stale in (("failed", False), ("pending", False), ("passed", True), (None, False)):
+        provider = SimpleNamespace(
+            get_head_ci_status=lambda ci=ci: ci,
+            is_head_stale_against_base=lambda stale=stale: stale,
+            are_all_authors_human=lambda: True,
+        )
+        verdict = mv.compute_merge_verdict(
+            provider, diff, model_recommendation="no_concerns_found",
+            model_risk_level="low", max_changed_lines=100,
+        )
+        assert verdict["recommendation"] == "needs_review", (ci, stale)
+        assert "No sensitive paths or risky changes" not in verdict["decided_by"]
+
+
+def test_unallowlisted_bot_opener_fails(allowlists):
     pr = _pr(
         author_type="Bot",
         author_login="openbotgit[bot]",
@@ -453,7 +577,7 @@ def test_approved_decision_is_by_path_not_winning_glob(allowlists):
 
 
 def test_unlinked_allowlisted_email_with_bot_name_still_fails(allowlists):
-    allowlists.set("pr_reviewer.trusted_author_emails", "@openbot.local")
+    allowlists.set("pr_reviewer.trusted_author_emails", "agent@openbot.local")
     pr = _pr(commits=[_commit(author_type=None, email="agent@openbot.local", name="dependabot[bot]")])
     assert _provider(pr).are_all_authors_human() is False
     ok = _pr(commits=[_commit(author_type=None, email="agent@openbot.local", name="OpenBot Devin")])

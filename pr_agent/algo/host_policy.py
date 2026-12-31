@@ -30,43 +30,62 @@ def _as_entries(value: Any) -> list[str]:
 
 
 def trusted_author_logins() -> frozenset[str]:
-    """Return allowlisted GitHub logins (lower-cased) that may author commits in a PR."""
+    """Return allowlisted GitHub bot logins (lower-cased, exact, ``[bot]`` logins only).
+
+    Domain-like or wildcard entries are ignored: the owner decision allows only exact
+    GitHub bot logins, never a pattern.
+    """
     try:
         value = get_settings().pr_reviewer.get("trusted_author_logins", "")
     except Exception:
         return frozenset()
-    return frozenset(entry.lower() for entry in _as_entries(value))
+    return frozenset(
+        entry.lower() for entry in _as_entries(value)
+        if entry.lower().endswith("[bot]") and "*" not in entry and "?" not in entry
+    )
 
 
 def trusted_author_emails() -> tuple[str, ...]:
-    """Return allowlisted git author emails (lower-cased). ``@domain`` entries match that exact domain."""
+    """Return allowlisted exact git author emails (lower-cased).
+
+    Only exact addresses count. A domain entry such as ``@openbot.local`` is not a
+    wildcard and never matches anything; the owner decision allows no domain trust.
+    """
     try:
         value = get_settings().pr_reviewer.get("trusted_author_emails", "")
     except Exception:
         return ()
-    return tuple(entry.lower() for entry in _as_entries(value))
+    return tuple(
+        entry.lower() for entry in _as_entries(value)
+        if not entry.startswith("@") and "@" in entry and "*" not in entry and "?" not in entry
+    )
 
 
 def is_trusted_author_login(login: str | None) -> bool:
+    """Whether this exact GitHub bot login is on the host allowlist."""
     if not isinstance(login, str) or not login.strip():
         return False
-    return login.strip().lower() in trusted_author_logins()
+    candidate = login.strip().lower()
+    if "[bot]" not in candidate:
+        return False
+    return candidate in trusted_author_logins()
 
 
 def is_trusted_author_email(email: str | None) -> bool:
+    """Whether this exact commit-author email is on the host allowlist (no domain matching)."""
     if not isinstance(email, str) or not email.strip():
         return False
     candidate = email.strip().lower()
     if "@" not in candidate:
         return False
-    domain = candidate.rsplit("@", 1)[1]
-    for entry in trusted_author_emails():
-        if entry.startswith("@"):
-            if domain == entry[1:]:
-                return True
-        elif candidate == entry:
-            return True
-    return False
+    return candidate in trusted_author_emails()
+
+
+def presents_as_bot(name: str | None, email: str | None) -> bool:
+    """Whether a commit author presents itself as a bot by name or noreply address."""
+    n = (name or "").strip().lower()
+    e = (email or "").strip().lower()
+    return "[bot]" in n or "[bot]" in e or e.endswith("@users.noreply.github.com")
 
 
 def approvable_sensitive_patterns() -> frozenset[str]:
