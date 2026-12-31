@@ -188,6 +188,9 @@ See [Review](../commands/review.md#configuration-options).
 | `enable_risk_checks` | true | Flag sensitive paths and risky change shapes; adds nothing when clean. See docs/docs/commands/review.md |
 | `sensitive_paths` | [".github/workflows/**", ".github/actions/**", ".gitlab-ci.yml", "Jenkinsfile*", ".circleci/**", "azure-pipelines*.yml", ".travis.yml", "bitbucket-pipelines.yml", "*CODEOWNERS", ".pr_agent.toml", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements*.txt", "Pipfile", "Pipfile.lock", "pyproject.toml", "poetry.lock", "uv.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pom.xml", "build.gradle*", "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "*Dockerfile*", "docker-compose*.yml", "docker-compose*.yaml", "*.dockerfile", "*.tf", "*.tfvars", "*.hcl", "*migrations*/**", "*migration*", "db/migrate/**", "alembic/**"] | Glob patterns of sensitive paths flagging deterministic review risk findings. See docs/docs/commands/review.md |
 | `extra_risky_shapes` | [] | Custom regex patterns flagging risky changes in diff hunks. See docs/docs/commands/review.md |
+| `trusted_author_logins` | "" | Comma list of exact GitHub bot logins trusted as PR opener or commit author, e.g. "openbotgit[bot]". The reviewer's own login is never trusted. |
+| `trusted_author_emails` | "" | Comma list of exact commit author emails for unlinked commits (no "@domain" wildcard; a bot name or bot noreply address never matches). |
+| `approvable_sensitive_paths` | "" | Comma list of sensitive-path globs whose hit does not by itself veto no_concerns_found. |
 
 **general options**
 

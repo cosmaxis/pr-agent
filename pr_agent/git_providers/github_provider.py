@@ -35,6 +35,7 @@ from ..algo.comment_identity import (
 )
 from ..algo.file_filter import filter_ignored
 from ..algo.git_patch_processing import count_patch_lines, extract_hunk_headers, split_diff_lines
+from ..algo.host_policy import is_trusted_author_email, is_trusted_author_login, presents_as_bot
 from ..algo.inline_comment_dedup import (
     KEY_ISSUE_LOCATION_MARKER_RE,
     TEXT_FIX_INFO,
@@ -1349,6 +1350,42 @@ class GithubProvider(GitProvider):
             self.pr.comments_list = []
         self.pr.comments_list.append(response)
         return response
+
+    def publish_review_notice(self, pr_comment: str) -> bool:
+        """Publish a degraded/non-authoritative review notice as a formal COMMENTED review.
+
+        The notice is pinned to the reviewed head SHA so it shows in the review list as
+        COMMENTED, not only as a conversation comment. When the head cannot be resolved or
+        the review API refuses, the note falls back to a normal issue comment.
+        """
+        if not getattr(self, "pr", None):
+            self.publish_comment(pr_comment)
+            return True
+        reviewed_head_sha = None
+        revision = getattr(self, "_pr_revision_loaded", None)
+        if isinstance(revision, tuple) and revision:
+            reviewed_head_sha = revision[0]
+        if not reviewed_head_sha:
+            last = getattr(self, "last_commit_id", None)
+            if isinstance(last, str):
+                reviewed_head_sha = last
+            else:
+                reviewed_head_sha = getattr(last, "sha", None)
+        if not isinstance(reviewed_head_sha, str) or not reviewed_head_sha:
+            self.publish_comment(pr_comment)
+            return True
+        body = self._publishable_comment(pr_comment)
+        try:
+            commit = self._get_repo().get_commit(reviewed_head_sha)
+            self.pr.create_review(event="COMMENT", commit=commit, body=body)
+            return True
+        except (GithubException, RequestException, AttributeError) as e:
+            get_logger().warning(
+                f"Failed to publish the review notice as a COMMENTED review, falling back to a comment, error: {e}"
+            )
+            self.publish_comment(pr_comment)
+            return True
+
 
     def publish_inline_comment(self, body: str, relevant_file: str, relevant_line_in_file: str,
                                original_suggestion=None):
@@ -3200,24 +3237,65 @@ class GithubProvider(GitProvider):
             get_logger().warning(f"Failed to check head staleness: {e}")
             return None
 
+    def _reviewer_self_login(self) -> str:
+        """Login this PR-Agent deployment posts as, lower-cased, or "" when unknown."""
+        try:
+            login = self._agent_login()
+        except Exception:
+            return ""
+        return (login or "").strip().lower()
+
+    def _is_reviewer_self(self, login: str, self_login: str) -> bool:
+        """Whether a GitHub login is this deployment itself.
+
+        Fail closed: when the deployment's own login cannot be resolved, no non-human
+        (``[bot]``) login is trusted, because it could be the reviewer itself.
+        """
+        candidate = (login or "").strip().lower()
+        if not candidate:
+            return False
+        if self_login:
+            return candidate == self_login
+        return candidate.endswith("[bot]")
+
     def are_all_authors_human(self) -> bool | None:
         """Return whether the PR author and every commit author are human (not bot accounts).
 
-        Returns True (all human), False (contains bot account), or None if unsupported or on error.
+        Returns True (all human, or only host-allowlisted non-human authors were accepted),
+        False (contains an ineligible bot/unlinked author or the reviewer itself), or None if
+        unsupported or on error.
+
+        A host-only allowlist may accept a GitHub Bot PR opener, an allowlisted GitHub Bot
+        commit author, or an unlinked commit author whose git email exactly matches an
+        allowlisted address. Self-approval is always refused: the reviewer app's own login is
+        never trusted even if listed. An empty allowlist keeps the fail-closed behaviour.
         """
+        self._trusted_non_human_authors = []
         try:
             pr = getattr(self, "pr", None)
             if not pr:
                 return None
 
-            # 1. Verify PR author
+            self_login = self._reviewer_self_login()
+            accepted: list[str] = []
+
+            # 1. Verify PR author (opener): a human User, or an exact allowlisted Bot login.
             pr_user = getattr(pr, "user", None)
             if pr_user is None:
                 return False
-
-            user_type = getattr(pr_user, "type", "") or ""
-            user_login = getattr(pr_user, "login", "") or ""
-            if user_type.lower() != "user" or user_login.lower().endswith("[bot]") or "[bot]" in user_login.lower():
+            user_type = (getattr(pr_user, "type", "") or "").lower()
+            user_login = (getattr(pr_user, "login", "") or "")
+            if self_login and user_login.strip().lower() == self_login:
+                get_logger().warning("Refusing to trust the reviewer's own login as a PR author")
+                return False
+            if user_type == "user" and "[bot]" not in user_login.lower():
+                pass  # human opener
+            elif user_type == "bot" and is_trusted_author_login(user_login):
+                if self._is_reviewer_self(user_login, self_login):
+                    get_logger().warning("Refusing to trust a bot login that may be the reviewer itself as a PR author")
+                    return False
+                accepted.append(f"opener {user_login.strip()}")
+            else:
                 return False
 
             # 2. Verify all commit authors
@@ -3235,32 +3313,54 @@ class GithubProvider(GitProvider):
                     return None
 
                 author = getattr(c, "author", None)
-                if author is None:
-                    # Unlinked GitHub user or unknown author
-                    return False
-
-                author_type = getattr(author, "type", "") or ""
-                author_login = getattr(author, "login", "") or ""
-                if (
-                    author_type.lower() != "user"
-                    or author_login.lower().endswith("[bot]")
-                    or "[bot]" in author_login.lower()
-                ):
-                    return False
-
                 git_commit = getattr(c, "commit", None)
-                if git_commit:
-                    git_author = getattr(git_commit, "author", None)
-                    if git_author:
-                        email = getattr(git_author, "email", "") or ""
-                        name = getattr(git_author, "name", "") or ""
-                        if email.lower().endswith("[bot]@users.noreply.github.com") or name.lower().endswith("[bot]"):
-                            return False
+                git_author = getattr(git_commit, "author", None) if git_commit else None
+                email = (getattr(git_author, "email", "") or "") if git_author else ""
+                name = (getattr(git_author, "name", "") or "") if git_author else ""
 
+                if author is None:
+                    # Unlinked commit author: trusted only on an exact allowlisted email and
+                    # only when the commit does not present itself as a bot.
+                    if is_trusted_author_email(email) and not presents_as_bot(name, email):
+                        accepted.append(f"commit {email.strip()}")
+                        continue
+                    return False
+
+                author_type = (getattr(author, "type", "") or "").lower()
+                author_login = (getattr(author, "login", "") or "")
+                if self_login and author_login.strip().lower() == self_login:
+                    get_logger().warning("Refusing to trust the reviewer's own login as a commit author")
+                    return False
+                if author_type == "bot":
+                    if is_trusted_author_login(author_login):
+                        if self._is_reviewer_self(author_login, self_login):
+                            get_logger().warning(
+                                "Refusing to trust a bot login that may be the reviewer itself as a commit author"
+                            )
+                            return False
+                        accepted.append(f"commit {author_login.strip()}")
+                        continue
+                    # A GitHub-linked Bot not on the login allowlist is never trusted,
+                    # even when its commit email happens to be allowlisted.
+                    return False
+                if author_type != "user" or "[bot]" in author_login.lower():
+                    return False
+                # A linked human User is trusted as before; only a bot-presenting name or a
+                # bot noreply address is refused. GitHub's private noreply address for a
+                # human (``<id>+<login>@users.noreply.github.com``) is not a bot identity.
+                if git_author and (name.strip().lower().endswith("[bot]")
+                                   or email.strip().lower().endswith("[bot]@users.noreply.github.com")):
+                    return False
+
+            self._trusted_non_human_authors = accepted
             return True
         except Exception as e:
             get_logger().warning(f"Failed to check if authors are human: {e}")
             return None
+
+    def trusted_non_human_authors(self) -> list[str]:
+        """Non-human authors accepted under the host allowlist in the last author check."""
+        return list(getattr(self, "_trusted_non_human_authors", []) or [])
 
     def calc_pr_statistics(self, pull_request_data: dict):
             return {}

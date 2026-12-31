@@ -37,6 +37,7 @@ class PRCommandNoticeIdentity(StrEnum):
     REVIEWED_COMMITS = "<!-- pr-agent:review:commits -->"
     UNCHANGED_DIFF = "<!-- pr-agent:unchanged-diff -->"
     REVIEW_FAILURE = "<!-- pr-agent:review:failure -->"
+    REVIEW_UNPARSEABLE = "<!-- pr-agent:review:unparseable -->"
 
 
 class PRDescriptionHeader(StrEnum):
@@ -62,6 +63,7 @@ _ALL_COMMENT_IDENTITIES = (
     PRCommandNoticeIdentity.REVIEWED_COMMITS.value,
     PRCommandNoticeIdentity.UNCHANGED_DIFF.value,
     PRCommandNoticeIdentity.REVIEW_FAILURE.value,
+    PRCommandNoticeIdentity.REVIEW_UNPARSEABLE.value,
     PRDescriptionIdentity.PERSISTENT.value,
     PRApprovalIdentity.AUTO.value,
 )

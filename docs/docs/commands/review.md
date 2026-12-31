@@ -732,9 +732,15 @@ The model can only make the verdict more cautious: it can lower a clean verdict,
 - `Head is current with its base` (deterministic): requires the reviewed head to be current with its base for
   reviewed files. Unavailable staleness status fails closed.
 - `Human authors` (deterministic): requires all authors to be human. Bot/unlinked or unavailable author data fails
-  closed.
+  closed. A host may allowlist specific non-human authors with the host-only settings below: an exact GitHub bot
+  login as PR opener or commit author, or an exact email for an unlinked commit. An unknown bot opener, a
+  domain-only email entry, a GitHub-linked bot not on the login allowlist, and the reviewer's own login (self
+  approval) all fail. The check row names any non-human author accepted under the host allowlist.
 - `No sensitive paths or risky changes` (deterministic): requires no findings from deterministic risk checks
-  (`sensitive_paths`, risky diff shapes, deleted files). Unavailable risk-check data fails closed.
+  (`sensitive_paths`, risky diff shapes, deleted files). Unavailable risk-check data fails closed. A host may
+  allowlist specific sensitive-path globs with the host-only setting below; allowlisted hits stay in the summary
+  and are labelled `approved sensitive path (host policy)`, while risky shapes, deleted files, the changed-lines
+  cap, CI and staleness checks remain hard vetoes.
 - `Changed lines within cap` (deterministic): requires total added/removed lines within
   `pr_reviewer.max_changed_lines`. Unavailable line counts fail closed.
 - `Model merge recommendation` (model, veto only): if the model returns `needs_review` or `changes_required`, the
@@ -745,6 +751,30 @@ The model can only make the verdict more cautious: it can lower a clean verdict,
 `no_concerns_found` requires all deterministic checks to pass and no model veto. If any deterministic check cannot be
 evaluated, the verdict fails closed. The review includes each check and its result.
 
+**Host-only approval allowlists (empty by default)**
+
+These settings are read from the host environment only (`PR_REVIEWER__<KEY>`); repository `.pr_agent.toml` files,
+per-directory settings and comment arguments cannot set them. Leaving them empty keeps the strict fail-closed
+behaviour described above.
+
+- `pr_reviewer.trusted_author_logins`: comma list of **exact** GitHub bot logins trusted as PR opener or commit
+  author (for example `openbotgit[bot]`). The PR opener may be a human `User` (unchanged) or a GitHub `Bot` whose
+  exact login is listed; an unknown bot opener fails. Applies to `are_all_authors_human` only.
+- `pr_reviewer.trusted_author_emails`: comma list of **exact** commit author emails trusted when the commit author
+  is unlinked. There is no `@domain` wildcard: a domain-only entry never matches, a GitHub-linked Bot not on the
+  login allowlist is never trusted via email, and a commit whose name or email presents as a bot (`[bot]` suffix or
+  bot noreply address) is never trusted this way. A GitHub-linked human `User` is trusted as before, including with
+  GitHub's human noreply address (`<id>+<login>@users.noreply.github.com`); a bot-presenting name or a
+  `[bot]@users.noreply.github.com` address still fails. When the reviewer app's own login cannot be resolved, no
+  `[bot]` login is trusted, because it could be the reviewer itself.
+- Self-approval is always refused: the reviewer app's own login (`_agent_login()`, `cosmaxis-reviewer[bot]`) is
+  never trusted as opener or commit author, even if it is listed in `trusted_author_logins`; host-only config cannot
+  clear this guard. Mixed author sets fail if any opener or commit author is ineligible. When a non-human author is
+  accepted under the allowlist, the author check row names it (`accepted under host allowlist (trusted authors)`).
+- `pr_reviewer.approvable_sensitive_paths`: comma list of sensitive-path globs whose hits no longer veto
+  `no_concerns_found` on their own. The decision is made by file path against the allowlist, independent of which
+  `sensitive_paths` glob matched first.
+
 **Configuration and status publishing**
 
 - `pr_reviewer.sensitive_paths`: glob patterns for files treated as sensitive by deterministic risk checks.
@@ -752,6 +782,9 @@ evaluated, the verdict fails closed. The review includes each check and its resu
 - `pr_reviewer.max_changed_lines`: host-only changed-line cap for `no_concerns_found`. Counts added and removed
   lines.
 - `pr_reviewer.extra_risky_shapes`: host-only custom regex patterns scanned in added and removed diff lines.
+- `pr_reviewer.trusted_author_logins`, `pr_reviewer.trusted_author_emails`,
+  `pr_reviewer.approvable_sensitive_paths`: host-only approval allowlists described above; empty keeps the strict
+  behaviour.
 - `publish_merge_recommendation_status`: publishes the verdict for the exact reviewed head SHA. GitHub uses the
   `PR Agent - Review` check run; GitLab uses a commit status.
 

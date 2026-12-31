@@ -1580,6 +1580,16 @@ def try_fix_yaml(response_text: str,
     if recovered:
         return data
 
+    # tenth fallback - quote plain scalars whose prose contains a colon (for example
+    # "issue_content: The job uses `cancel-in-progress: true` here"). YAML reads the
+    # colon inside unquoted prose as a nested mapping and fails with
+    # "mapping values are not allowed here"; quoting the value keeps the prose as text.
+    quoted = _quote_colon_prose_scalars(response_text)
+    if quoted is not None and quoted != response_text:
+        recovered, data = _try_recovery(quoted, 'quoting prose values that contain colons')
+        if recovered:
+            return data
+
     # ninth fallback - try to decode the response text with different encodings.
     # GPT-5 can return text that is not utf-8 encoded.
     encodings_to_try = ['latin-1', 'utf-16']
@@ -1602,6 +1612,71 @@ def try_fix_yaml(response_text: str,
     #     except:
     #         pass
 
+
+
+_PROSE_KEY_LINE_RE = re.compile(
+    r'^(?P<indent>[ ]*)(?P<prefix>-[ ]+)?(?P<key>[A-Za-z0-9_][A-Za-z0-9_\-]*):[ ](?P<value>.*)$'
+)
+_YAML_SPECIAL_VALUE_STARTS = ("|", ">", "[", "{", '"', "'", "*", "&", "!", "#", "%", "@", "`")
+
+
+def _quote_colon_prose_scalars(response_text: str) -> str | None:
+    """Quote plain scalar values whose prose contains a colon, keeping them text.
+
+    YAML reads a colon inside an unquoted prose value (for example
+    ``issue_content: The job uses `cancel-in-progress: true` here``) as a nested
+    mapping and fails with "mapping values are not allowed here". Only values that
+    already look like a plain scalar are rewritten; block scalars, flow collections,
+    quoted strings and empty values are left untouched. Returns None when nothing
+    needed quoting.
+    """
+    lines = response_text.split("\n")
+    changed = False
+    out: list[str] = []
+    # Indent of the key that opened a block scalar (| or >), or None outside one. Lines
+    # indented deeper than that key are literal content and must never be rewritten.
+    block_scalar_indent: int | None = None
+    for line in lines:
+        if block_scalar_indent is not None:
+            stripped = line.strip()
+            if not stripped:
+                out.append(line)
+                continue
+            if len(line) - len(line.lstrip(" ")) > block_scalar_indent:
+                out.append(line)
+                continue
+            block_scalar_indent = None
+        match = _PROSE_KEY_LINE_RE.match(line)
+        if not match:
+            out.append(line)
+            continue
+        value = match.group("value").rstrip()
+        if not value:
+            out.append(line)
+            continue
+        if value.startswith(("|", ">")):
+            block_scalar_indent = len(match.group("indent")) + (len(match.group("prefix") or ""))
+            out.append(line)
+            continue
+        if value.startswith(_YAML_SPECIAL_VALUE_STARTS) or value.endswith(":"):
+            out.append(line)
+            continue
+        # An inline YAML comment (" # ...") is not part of the value. Quoting it would fold the
+        # comment text into the scalar, so leave such lines for the normal parse/fallback path.
+        if " #" in value:
+            out.append(line)
+            continue
+        # Only quote when the value itself carries a colon-space on this line, which is what
+        # YAML misreads as a nested mapping. Multi-line plain scalars and nested mappings are
+        # left untouched so an already-valid document is never rewritten.
+        if ": " not in value:
+            out.append(line)
+            continue
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        prefix = match.group("indent") + (match.group("prefix") or "")
+        out.append(f'{prefix}{match.group("key")}: "{escaped}"')
+        changed = True
+    return "\n".join(out) if changed else None
 
 
 _DEFAULT_CUSTOM_LABELS = ['Bug fix', 'Tests', 'Bug fix with tests', 'Enhancement', 'Documentation', 'Other']
