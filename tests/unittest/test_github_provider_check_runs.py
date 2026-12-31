@@ -98,6 +98,73 @@ def test_publish_merge_recommendation_status_preserves_existing_check_output():
     }
 
 
+@pytest.mark.parametrize(
+    ("verdict", "conclusion", "summary", "approved"),
+    [
+        (
+            "no_concerns_found",
+            "success",
+            "Computed merge recommendation: no_concerns_found",
+            True,
+        ),
+        (
+            "needs_review",
+            "neutral",
+            "Computed merge recommendation: needs_review",
+            False,
+        ),
+    ],
+)
+def test_reviewer_verdict_update_matches_check_run_output(verdict, conclusion, summary, approved, monkeypatch):
+    """CTO review: the verdict update must carry the summary AND conclusion on both paths.
+
+    Drives the reviewer's own verdict publisher into the real provider check-run
+    update for an approval and for the fail-closed guide, so the visible summary
+    cannot keep an older verdict next to a new conclusion.
+    """
+    from pr_agent.commands.pr_reviewer import PRReviewer
+    from pr_agent.config_loader import get_settings
+
+    requester = _FakeRequester()
+    provider = _make_provider(requester=requester)
+    provider._check_run_ids["review"] = 42
+    requester.set_response(
+        "PATCH",
+        f"{provider.base_url}/repos/{provider.repo}/check-runs/42",
+        ({}, {}),
+    )
+
+    settings = get_settings()
+    monkeypatch.setitem(settings.config, "publish_output", True)
+    monkeypatch.setitem(settings.pr_reviewer, "publish_merge_recommendation_status", True)
+    monkeypatch.setitem(settings.config, "enable_auto_approval", True)
+
+    reviewer = PRReviewer.__new__(PRReviewer)
+    reviewer.git_provider = provider
+    reviewer.pr_url = "https://example/pr/1"
+    reviewer.incremental = SimpleNamespace(is_incremental=False)
+    reviewer._merge_recommendation_status = verdict
+    reviewer._approval_model_fields = (verdict, "low" if approved else "high")
+
+    approved_calls = []
+    withdrawn = []
+    provider.auto_approve = lambda **kwargs: approved_calls.append(kwargs) or approved
+    provider.revoke_auto_approval = lambda reason: withdrawn.append(reason) or True
+
+    reviewer._publish_merge_recommendation_status()
+    reviewer.auto_approve_logic(review_completed=True)
+
+    patch_input = next(call for call in requester.calls if call[0] == "PATCH")[2]["input"]
+    assert patch_input["conclusion"] == conclusion
+    assert patch_input["output"]["summary"] == summary
+    if approved:
+        assert len(approved_calls) == 1
+        assert withdrawn == []
+    else:
+        assert approved_calls == []
+        assert len(withdrawn) == 1
+
+
 def test_publish_merge_recommendation_status_patch_replaces_previous_summary():
     """QA finding: a fresh approval must not leave the old needs_review summary on the run."""
     requester = _FakeRequester()
