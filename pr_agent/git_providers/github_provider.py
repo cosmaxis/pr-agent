@@ -1189,7 +1189,14 @@ class GithubProvider(GitProvider):
                 "summary": f"Computed merge recommendation: {recommendation}",
             },
         }
-        if self._upsert_check_run(name, body, update_body={"status": "completed", "conclusion": conclusion}):
+        # The update body must carry the verdict's output as well: a PATCH with only
+        # status/conclusion leaves the previous run's summary (e.g. an older
+        # "needs_review") visible next to a success conclusion.
+        if self._upsert_check_run(name, body, update_body={
+            "status": "completed",
+            "conclusion": conclusion,
+            "output": body["output"],
+        }):
             self._check_runs_in_progress.discard(name)
             self._check_run_base_summaries.pop(name, None)
             self._check_runs_progress_blocked.discard(name)

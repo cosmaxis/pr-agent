@@ -88,7 +88,60 @@ def test_publish_merge_recommendation_status_preserves_existing_check_output():
     assert provider.publish_merge_recommendation_status("needs_review") is True
 
     patch_call = next(call for call in requester.calls if call[0] == "PATCH")
-    assert patch_call[2]["input"] == {"status": "completed", "conclusion": "neutral"}
+    assert patch_call[2]["input"] == {
+        "status": "completed",
+        "conclusion": "neutral",
+        "output": {
+            "title": "PR Agent - Review",
+            "summary": "Computed merge recommendation: needs_review",
+        },
+    }
+
+
+def test_publish_merge_recommendation_status_patch_replaces_previous_summary():
+    """QA finding: a fresh approval must not leave the old needs_review summary on the run."""
+    requester = _FakeRequester()
+    provider = _make_provider(requester=requester)
+    provider._check_run_ids["review"] = 42
+    requester.set_response(
+        "PATCH",
+        f"{provider.base_url}/repos/{provider.repo}/check-runs/42",
+        ({}, {}),
+    )
+
+    assert provider.publish_merge_recommendation_status("no_concerns_found") is True
+
+    patch_input = next(call for call in requester.calls if call[0] == "PATCH")[2]["input"]
+    assert patch_input["conclusion"] == "success"
+    assert patch_input["output"]["summary"] == "Computed merge recommendation: no_concerns_found"
+    assert "needs_review" not in patch_input["output"]["summary"]
+
+
+@pytest.mark.parametrize(
+    ("recommendation", "conclusion", "summary"),
+    [
+        ("no_concerns_found", "success", "Computed merge recommendation: no_concerns_found"),
+        ("needs_review", "neutral", "Computed merge recommendation: needs_review"),
+        ("changes_required", "failure", "Computed merge recommendation: changes_required"),
+    ],
+)
+def test_publish_merge_recommendation_status_patch_carries_verdict_summary(
+    recommendation, conclusion, summary
+):
+    requester = _FakeRequester()
+    provider = _make_provider(requester=requester)
+    provider._check_run_ids["review"] = 42
+    requester.set_response(
+        "PATCH",
+        f"{provider.base_url}/repos/{provider.repo}/check-runs/42",
+        ({}, {}),
+    )
+
+    assert provider.publish_merge_recommendation_status(recommendation) is True
+
+    patch_input = next(call for call in requester.calls if call[0] == "PATCH")[2]["input"]
+    assert patch_input["conclusion"] == conclusion
+    assert patch_input["output"]["summary"] == summary
 
 
 # ---------------------------------------------------------------------------
