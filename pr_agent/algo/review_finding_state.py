@@ -253,6 +253,13 @@ def _retained_findings(
     )
 
 
+def _normalize_state_path(value: object) -> str:
+    text = str(value or "").strip().strip(chr(96)).lstrip("/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
 def _previous_legacy_id(record: Mapping[str, Any]) -> str:
     legacy = record.get("legacy_finding_id")
     if isinstance(legacy, str) and legacy:
@@ -440,6 +447,7 @@ def reconcile_review_findings(
     *,
     allow_resolution: bool,
     excluded_files: Iterable[str] | None = None,
+    deleted_files: Iterable[str] | None = None,
     head_sha: str = "",
     run_id: str = "",
     timestamp: str | None = None,
@@ -475,6 +483,12 @@ def reconcile_review_findings(
     same_head = heads_known and previous_head_sha == head_sha
     resolution_allowed = allow_resolution and different_head
     evidence_map = same_head_evidence if isinstance(same_head_evidence, Mapping) else {}
+    deleted = sorted({
+        normalized
+        for path in (deleted_files or ())
+        if (normalized := _normalize_state_path(path))
+    })
+    deleted_set = set(deleted)
     previous_by_id = {finding["finding_id"]: finding for finding in previous_findings}
     current_by_id = {finding["finding_id"]: finding for finding in current}
     matches, match_kind, ambiguous_current, migrated = _match_current_to_previous(previous_findings, current)
@@ -539,6 +553,11 @@ def reconcile_review_findings(
         if record.get("state") == "ACTIVE":
             evidence = None
             should_resolve = resolved_allowed
+            finding_path = _normalize_state_path(record.get("path"))
+            if finding_path in deleted_set:
+                # Deleted source is recorded metadata, not an omission: the whole file is gone.
+                evidence = "file-deleted"
+                should_resolve = True
             if (
                 not should_resolve
                 and verified_same_head
@@ -570,6 +589,7 @@ def reconcile_review_findings(
     complete = bool(allow_resolution) and not incomplete
     last_run = {
         "complete": complete,
+        "deleted_files": deleted,
         "excluded_files": excluded,
         "head_sha": head_sha,
         "kind": "full" if complete else "partial",

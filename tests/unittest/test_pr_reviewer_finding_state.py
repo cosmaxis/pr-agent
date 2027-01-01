@@ -1158,7 +1158,7 @@ def test_oversized_new_state_preserves_previous_valid_marker(monkeypatch):
     provider.get_issue_comments.return_value = [old]
     provider.get_diff_files.return_value = []
     provider.is_supported.side_effect = lambda capability: capability == "get_issue_comments"
-    provider.max_comment_chars = 500
+    provider.max_comment_chars = 540
     reviewer = _reviewer(provider)
 
     data = {"review": {"key_issues_to_review": _large_review_issues()}}
@@ -2008,3 +2008,115 @@ def test_verified_same_head_repeated_run_is_idempotent():
     assert record["state"] == "RESOLVED"
     assert record["resolution_evidence"] == "quoted-code-absent"
     assert record.get("reopened_count") is None
+
+
+def test_deletion_plus_source_records_metadata_and_resolves_deleted_finding(monkeypatch):
+    _settings(monkeypatch)
+    previous = reconcile_review_findings(
+        None,
+        [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3},
+         {"path": "kept.py", "body": "Kept file defect.", "line_start": 4, "line_end": 4}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    ids = {item["path"]: item["finding_id"] for item in previous["findings"]}
+    header = f"{PRReviewHeader.REGULAR.value} 🔍"
+    provider = MagicMock()
+    provider.last_commit_id = "head-2"
+    provider.get_issue_comments.return_value = [
+        SimpleNamespace(body=f"{header}\n\nold review\n\n{serialize_review_state(previous)}")
+    ]
+    provider.is_supported.side_effect = lambda capability: capability == "get_issue_comments"
+    reviewer = _reviewer(provider)
+    reviewer._review_deleted_files = ["gone.py"]
+    # One source file was omitted by the token budget: the run is partial, but the deletion
+    # itself is metadata and must not appear in excluded files.
+    reviewer.remaining_files_list = ["kept.py"]
+    reviewer.prediction = "review: {}"
+
+    reviewer._prepare_review_finding_state({"review": {"key_issues_to_review": []}})
+
+    result = reviewer._review_state_result
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["gone.py"]]["state"] == "RESOLVED"
+    assert records[ids["gone.py"]]["resolution_evidence"] == "file-deleted"
+    assert records[ids["kept.py"]]["state"] == "ACTIVE"
+    assert result.state["last_run"]["deleted_files"] == ["gone.py"]
+    assert result.state["last_run"]["excluded_files"] == ["kept.py"]
+    assert result.state["last_run"]["complete"] is False
+
+
+class _NoSourceProvider(_ReviewRunProvider):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.approved = []
+        self.revoked = []
+
+    def get_files(self):
+        return ["gone.py"]
+
+    def auto_approve(self, body=""):
+        self.approved.append(body)
+        return True
+
+    def revoke_auto_approval(self, body=""):
+        self.revoked.append(body)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_deletion_only_run_publishes_non_approving_no_source_outcome(monkeypatch):
+    _settings(monkeypatch)
+    settings = get_settings()
+    monkeypatch.setitem(settings.config, "is_auto_command", True)
+    monkeypatch.setitem(settings.config, "enable_auto_approval", True)
+    monkeypatch.setitem(settings.pr_reviewer, "require_merge_recommendation", True)
+    previous = reconcile_review_findings(
+        None, [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    header = f"{PRReviewHeader.REGULAR.value} 🔍"
+    old = SimpleNamespace(
+        body=f"{header}\n\nold review\n\n{serialize_review_state(previous)}",
+        user=SimpleNamespace(login="agent"),
+    )
+    provider = _NoSourceProvider(comments=[old], supports_state=True, authored=True)
+    provider.last_commit_id = "head-2"
+    reviewer = _reviewer_for_run(provider)
+
+    async def fake_prepare(model):
+        reviewer._review_deleted_files = ["gone.py"]
+        reviewer.remaining_files_list = []
+        reviewer.partial_files_list = []
+        reviewer._review_no_source_only = True
+        reviewer.prediction = None
+
+    reviewer._prepare_prediction = AsyncMock(side_effect=fake_prepare)
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.extract_and_cache_pr_tickets", AsyncMock())
+
+    await reviewer._run_review()
+
+    bodies = [body for _comment, body in provider.edited] + [body for body, _temp, _kw in provider.published]
+    body = next(candidate for candidate in bodies if "No reviewable source changes" in candidate)
+    assert "No reviewable source changes" in body
+    assert "not an approval" in body
+    assert "`gone.py`" in body
+    parsed = parse_review_state(body)
+    assert parsed.valid and parsed.state is not None
+    record = parsed.state["findings"][0]
+    assert record["state"] == "RESOLVED"
+    assert record["resolution_evidence"] == "file-deleted"
+    assert parsed.state["last_run"]["deleted_files"] == ["gone.py"]
+    assert parsed.state["last_run"]["complete"] is False
+    assert reviewer._review_done is True
+    assert reviewer._merge_recommendation_status is None
+    # No merge verdict is computed, so auto-approval is refused and any earlier approval is withdrawn.
+    assert provider.approved == []
+    assert provider.revoked and "no_concerns_found" not in provider.revoked[-1]
+    from pr_agent.algo.auto_approval import approval_allowed
+
+    allowed, _reason = approval_allowed(
+        review_completed=True, verdict=None, model_merge_recommendation=None, model_risk_level=None,
+        is_incremental=False, unreviewed_file_count=0, failed_chunk_count=0,
+        partial_review_error=None, state_blocked=False,
+    )
+    assert allowed is False

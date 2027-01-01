@@ -105,6 +105,7 @@ def test_same_head_absence_does_not_resolve_active_finding():
     assert "resolved_head_sha" not in finding
     assert result.state["last_run"] == {
         "complete": True,
+        "deleted_files": [],
         "excluded_files": [],
         "head_sha": "head-1",
         "kind": "full",
@@ -1045,3 +1046,86 @@ def test_absence_evidence_checker():
     broken = FilePatchInfo(base_file="", head_file="def save():\n", patch="", filename="app.py",
                            content_fetch_failed=True)
     assert same_head_absence_evidence(record(existing_code="x"), broken) is None
+
+
+def test_deleted_file_resolves_active_finding_on_recorded_deletion_evidence():
+    previous = sweep = reconcile_review_findings(
+        None,
+        [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3},
+         {"path": "kept.py", "body": "Kept file defect.", "line_start": 4, "line_end": 4}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    ids = _ids_by_path(previous)
+
+    result = reconcile_review_findings(
+        previous, [], allow_resolution=False, deleted_files=["gone.py"], head_sha="head-2",
+        timestamp="2026-01-01T00:02:00Z",
+    )
+
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["gone.py"]]["state"] == "RESOLVED"
+    assert records[ids["gone.py"]]["resolution_evidence"] == "file-deleted"
+    assert records[ids["gone.py"]]["resolved_head_sha"] == "head-2"
+    assert records[ids["kept.py"]]["state"] == "ACTIVE"
+    assert result.resolved_ids == (ids["gone.py"],)
+    assert result.state["last_run"]["deleted_files"] == ["gone.py"]
+    assert result.state["last_run"]["excluded_files"] == []
+
+
+def test_deleted_file_resolution_holds_on_the_same_head_too():
+    previous = reconcile_review_findings(
+        None, [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3}],
+        allow_resolution=True, head_sha="head-1",
+    ).state
+    finding_id = previous["findings"][0]["finding_id"]
+
+    result = reconcile_review_findings(
+        previous, [], allow_resolution=False, deleted_files=["./gone.py"], head_sha="head-1",
+        verified_same_head=True,
+    )
+
+    record = result.state["findings"][0]
+    assert record["state"] == "RESOLVED"
+    assert record["resolution_evidence"] == "file-deleted"
+    assert result.resolved_ids == (finding_id,)
+
+
+def test_deleted_file_does_not_resolve_a_finding_still_reported_now():
+    previous = reconcile_review_findings(
+        None, [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+
+    result = reconcile_review_findings(
+        previous, [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3}],
+        allow_resolution=False, deleted_files=["gone.py"], head_sha="head-2",
+    )
+
+    record = result.state["findings"][0]
+    assert record["state"] == "ACTIVE"
+    assert result.resolved_ids == ()
+    assert result.state["last_run"]["deleted_files"] == ["gone.py"]
+
+
+def test_deletions_do_not_block_or_mark_a_complete_review_incomplete():
+    previous = reconcile_review_findings(
+        None,
+        [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3},
+         {"path": "fixed.py", "body": "Fixed defect.", "line_start": 4, "line_end": 4}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+
+    result = reconcile_review_findings(
+        previous, [], allow_resolution=True, deleted_files=["gone.py"], head_sha="head-2",
+        excluded_files=[], timestamp="2026-01-01T00:02:00Z",
+    )
+
+    assert result.incomplete is False
+    assert result.state["last_run"]["complete"] is True
+    assert result.state["last_run"]["kind"] == "full"
+    assert result.state["last_run"]["deleted_files"] == ["gone.py"]
+    assert result.state["last_run"]["excluded_files"] == []
+    assert len(result.resolved_ids) == 2
+    records = {item["path"]: item for item in result.state["findings"]}
+    assert records["gone.py"]["resolution_evidence"] == "file-deleted"
+    assert "resolution_evidence" not in records["fixed.py"]

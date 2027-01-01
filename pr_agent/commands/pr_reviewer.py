@@ -23,6 +23,7 @@ from pr_agent.algo.comment_identity import (
     comment_authorship_available,
     comment_matches_identity,
     format_failed_commit_marker,
+    format_pr_review_header,
     format_reviewed_commit_marker,
     get_pr_review_comment_identifiers,
     hidden_marker_forms,
@@ -969,6 +970,14 @@ class PRReviewer:
                 partial_review_error = error
                 get_logger().warning("Fallback models exhausted; publishing successful review chunks")
             if not self.prediction:
+                if getattr(self, "_review_no_source_only", False):
+                    if self._review_commit is not None:
+                        # Per commit review: a commit without analyzable source has no review
+                        # of its own; the PR-level review carries the no-source outcome.
+                        self._review_done = True
+                    else:
+                        review_completed = self._publish_no_source_outcome()
+                        self._review_done = review_completed
                 return None
 
             pr_review = await self._run_prepare_pr_review()
@@ -1188,6 +1197,97 @@ class PRReviewer:
                 raise partial_review_error
             if review_completed and not review_failed and self._structured_review_data is not None:
                 write_review_json_output(self._structured_review_data)
+
+    def _publish_no_source_outcome(self) -> bool:
+        """Publish an explicit non-approving result when the PR has no analyzable source.
+
+        A PR that only deletes files (or only touches filtered files) produces no model
+        review. Instead of returning silently, publish a no-source review comment that gives
+        no approval and computes no merge verdict. Deleted files are recorded as metadata in
+        the finding state, and ACTIVE findings whose whole file is deleted resolve on that
+        recorded evidence.
+        """
+        deleted = list(dict.fromkeys(getattr(self, "_review_deleted_files", []) or []))
+        incomplete_files = list(dict.fromkeys([*self.remaining_files_list, *self.partial_files_list]))
+        state_result = None
+        if self._review_finding_state_enabled():
+            parsed = self._load_review_finding_state()
+            if parsed is not None and parsed.valid:
+                candidate = reconcile_review_findings(
+                    parsed.state, [], allow_resolution=False, excluded_files=incomplete_files,
+                    deleted_files=deleted, head_sha=self._review_head_sha(), run_id=self._review_run_id(),
+                )
+                if parsed.state is not None or candidate.changed:
+                    state_result = candidate
+                    self._review_state_result = candidate
+        lines = [format_pr_review_header(), ""]
+        if deleted:
+            lines.append(
+                "**No reviewable source changes.** This PR only deletes files. Deleted source is not "
+                "line-reviewed, so no findings or merge verdict were produced and this is not an approval."
+            )
+            lines.append("")
+            lines.append("Deleted files:")
+            displayed = deleted[:MAX_REVIEW_COVERAGE_FILES]
+            lines.extend(f"- {_markdown_code_span(name)}" for name in displayed)
+            remaining_count = len(deleted) - len(displayed)
+            if remaining_count:
+                lines.append(f"... and {remaining_count} more")
+        else:
+            lines.append(
+                "**No reviewable source changes.** No changed file was available for review, so no "
+                "findings or merge verdict were produced and this is not an approval."
+            )
+        markdown_text = "\n".join(lines)
+        if state_result is not None:
+            try:
+                markdown_text = self._append_review_state_with_footer(markdown_text, state_result.state)
+            except ValueError as error:
+                self._review_state_result = None
+                get_logger().warning(
+                    f"No-source review state did not fit the provider comment limit: {error}"
+                )
+        if not get_settings().config.publish_output:
+            return True
+        self._review_output_touched = True
+        review_thread_kwargs = {"as_thread": True} if self.git_provider.should_publish_review_as_thread() else {}
+        try:
+            if (
+                get_settings().pr_reviewer.persistent_comment
+                and not self.incremental.is_incremental
+                and state_result is not None
+                and self._review_finding_state_in_play()
+            ):
+                result = self.git_provider.publish_persistent_comment_full(
+                    markdown_text,
+                    initial_header=markdown_text.split("\n", 1)[0],
+                    update_header=True,
+                    final_update_message=get_settings().pr_reviewer.final_update_message,
+                    identity_marker=PRReviewIdentity.REGULAR.value,
+                    legacy_initial_header=f"{PRReviewHeader.REGULAR.value} 🔍",
+                    require_agent_authorship=True,
+                    fallback_on_error=False,
+                    **review_thread_kwargs,
+                )
+                published = self._persistent_publish_succeeded(result)
+                if published:
+                    self._review_published = True
+                    self._review_output_touched = True
+                return published
+            if self.git_provider.supports_review_comment_identity() is True:
+                markdown_text = add_pr_review_identity(
+                    markdown_text, PRReviewIdentity.REGULAR.value, self.git_provider
+                )
+            publish_notice = getattr(self.git_provider, "publish_review_notice", None)
+            if callable(publish_notice):
+                publish_notice(markdown_text)
+            else:
+                self.git_provider.publish_comment(markdown_text, **review_thread_kwargs)
+            self._review_published = True
+            return True
+        except Exception as publish_error:
+            get_logger().exception(f"Failed to publish the no-source review outcome, error: {publish_error}")
+            return False
 
     def _degrade_unparseable_review(self, error: Exception) -> bool:
         """Publish a degraded, non-authoritative review note instead of aborting the command.
@@ -1567,7 +1667,11 @@ class PRReviewer:
             self._review_state_block_reason = _STATE_BLOCK_REVIEW_DATA
             get_logger().warning("Review finding data is invalid; skipping persistent state update")
             return
-        incomplete_files = list(dict.fromkeys([*self.remaining_files_list, *self.partial_files_list]))
+        incomplete_files = [
+            name for name in dict.fromkeys([*self.remaining_files_list, *self.partial_files_list])
+            if name not in set(getattr(self, "_review_deleted_files", []) or [])
+        ]
+        deleted_files = list(dict.fromkeys(getattr(self, "_review_deleted_files", []) or []))
         if self._review_state_blocked:
             if self._review_state_block_reason == _STATE_BLOCK_INVALID_MARKER:
                 self._review_state_result = reconcile_review_findings(
@@ -1575,6 +1679,7 @@ class PRReviewer:
                     current_findings,
                     allow_resolution=False,
                     excluded_files=incomplete_files,
+                    deleted_files=deleted_files,
                     head_sha=self._review_head_sha(),
                     run_id=self._review_run_id(),
                 )
@@ -1626,6 +1731,7 @@ class PRReviewer:
             current_findings,
             allow_resolution=allow_resolution,
             excluded_files=incomplete_files,
+            deleted_files=deleted_files,
             head_sha=head_sha,
             run_id=self._review_run_id(),
             verified_same_head=verified_same_head,
@@ -1670,6 +1776,7 @@ class PRReviewer:
         self.review_chunk_hit_limit = None
         self.low_confidence_filtered_count = 0
         self.partial_files_list = []
+        self._review_no_source_only = False
         raw_prompt_vars = getattr(self, "_raw_prompt_vars", getattr(self, "vars", None))
         ai_handler = getattr(self, "ai_handler", None)
         await prepare_model_token_limits(ai_handler, model)
@@ -1712,13 +1819,15 @@ class PRReviewer:
         # Resume an incomplete chunk plan even when a fallback model can fit the full diff.
         # Otherwise, the single-call path would bypass cached successful chunks.
         has_incomplete_chunk_plan = hasattr(self, "_chunked_patches_diff_list")
-        should_chunk = chunking_enabled and (self.remaining_files_list or has_incomplete_chunk_plan)
         # Deleted source is never analyzed by the line-number renderer. Keep all known
         # deletions for this review, independently of the model's chunk plan.
         self._review_deleted_files = deleted_files
-        # Do not chunk just to send a deletion notice.
-        if deleted_files:
-            self.remaining_files_list = list(dict.fromkeys([*self.remaining_files_list, *deleted_files]))
+        # Deletions are known metadata, not omitted source: they never count as remaining,
+        # partial or incomplete, and never trigger chunking on their own.
+        deleted_set = set(deleted_files)
+        self.remaining_files_list = [name for name in dict.fromkeys(self.remaining_files_list)
+                                     if name not in deleted_set]
+        should_chunk = chunking_enabled and (self.remaining_files_list or has_incomplete_chunk_plan)
         if should_chunk:
             chunk_coro = self._prepare_chunked_prediction(model, output if prepared else None)
             del output
@@ -1728,9 +1837,8 @@ class PRReviewer:
             del output
 
         if (prepared or should_chunk) and self.patches_diff:
-            remaining = set(self.remaining_files_list)
             self.patches_diff = self._append_review_file_notices(
-                model, self.patches_diff, deleted_files=[name for name in deleted_files if name in remaining],
+                model, self.patches_diff, deleted_files=deleted_files,
             )
 
         if self.patches_diff:
@@ -1738,11 +1846,12 @@ class PRReviewer:
             prediction = await self._get_prediction(model)
             self._load_valid_review_yaml(prediction)
             self.prediction = prediction
-        elif not self.partial_files_list and not set(self.remaining_files_list).difference(deleted_files):
+        elif not self.partial_files_list and not self.remaining_files_list:
             # Filtered files and deletion-only notices provide no source to review.
-            # Skip the model chain, but retain fallback for omitted source changes.
-            get_logger().info(f"PR has no analyzable files: {self.pr_url}, skipping review")
-            self._review_done = True
+            # Skip the model chain, but retain fallback for omitted source changes; the run
+            # publishes an explicit non-approving no-source outcome instead of returning silently.
+            get_logger().info(f"PR has no analyzable files: {self.pr_url}, publishing the no-source outcome")
+            self._review_no_source_only = True
         else:
             get_logger().warning(f"Empty diff for PR: {self.pr_url}")
             raise FallbackEligibleError(f"No PR diff fits the /review request for {model}")
@@ -1786,10 +1895,11 @@ class PRReviewer:
         original_plan = None
         # Prediction preparation tracks deletions across both single and multi-chunk attempts.
         deleted_files = getattr(self, "_review_deleted_files", [])
+        deleted_set = set(deleted_files)
         if patches_diff_list is not None:
-            self._chunked_remaining_files_list = list(dict.fromkeys([
-                *self._chunked_remaining_files_list, *deleted_files,
-            ]))
+            self._chunked_remaining_files_list = [
+                name for name in dict.fromkeys(self._chunked_remaining_files_list) if name not in deleted_set
+            ]
             original_plan = self._resize_pending_review_chunks(model)
             patches_diff_list = self._chunked_patches_diff_list
         if patches_diff_list is not None and self._chunked_remaining_files_list:
@@ -1816,7 +1926,8 @@ class PRReviewer:
             multi_diff_kwargs.clear()
             prepared_diff = None
             patches_diff_list = coverage.chunks
-            remaining_files = list(dict.fromkeys([*coverage.remaining_files_list, *deleted_files]))
+            remaining_files = [name for name in dict.fromkeys(coverage.remaining_files_list)
+                               if name not in deleted_set]
             if not hasattr(self, "_chunked_primary_model"):
                 self._chunked_primary_model = model
             if len(patches_diff_list) == 1:
@@ -1836,8 +1947,7 @@ class PRReviewer:
         get_logger().debug("PR diff chunks", artifact=patches_diff_list)
         chunk_results = getattr(self, "_chunked_results", {})
         pending_indices = [index for index in range(len(patches_diff_list)) if index not in chunk_results]
-        remaining = set(self._chunked_remaining_files_list)
-        deleted_notices = [name for name in deleted_files if name in remaining]
+        deleted_notices = list(deleted_files)
 
         async def _run_chunk(index: int):
             prompt = self._append_review_file_notices(model, patches_diff_list[index], deleted_files=deleted_notices)
