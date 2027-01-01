@@ -295,7 +295,7 @@ def _retained_findings(
     )
 
 
-def _normalize_state_path(value: object) -> str:
+def normalize_state_path(value: object) -> str:
     text = str(value or "").strip().strip(chr(96)).lstrip("/")
     while text.startswith("./"):
         text = text[2:]
@@ -381,14 +381,22 @@ def _match_current_to_previous(
                 if _near_line_ranges(_finding_range(previous), _finding_range(finding)):
                     candidates.setdefault(previous["finding_id"], "location")
             current_base_id = finding.get("anchor_base_id") or finding_id
+            exact_matches = []
+            near_matches = []
             for previous in previous_findings:
                 if previous["finding_id"] in candidates or not _finding_has_anchor(previous):
                     continue
                 previous_base_id = previous.get("anchor_base_id") or previous["finding_id"]
                 if previous_base_id != current_base_id:
                     continue
-                if _near_line_ranges(_finding_range(previous), _finding_range(finding)):
-                    candidates.setdefault(previous["finding_id"], "anchor")
+                if _finding_range(previous) == _finding_range(finding):
+                    exact_matches.append(previous)
+                elif _near_line_ranges(_finding_range(previous), _finding_range(finding)):
+                    near_matches.append(previous)
+            # Prefer the exact quoted location; several colliding findings sharing an anchor tuple
+            # can sit within the drift tolerance, and only the same location is the same defect.
+            for previous in exact_matches or near_matches:
+                candidates.setdefault(previous["finding_id"], "anchor")
         if not candidates:
             continue
         if len(candidates) > 1:
@@ -559,7 +567,7 @@ def reconcile_review_findings(
     deleted = sorted({
         normalized
         for path in (deleted_files or ())
-        if (normalized := _normalize_state_path(path))
+        if (normalized := normalize_state_path(path))
     })
     deleted_set = set(deleted)
     previous_by_id = {finding["finding_id"]: finding for finding in previous_findings}
@@ -632,7 +640,7 @@ def reconcile_review_findings(
         if record.get("state") == "ACTIVE":
             evidence = None
             should_resolve = resolved_allowed
-            finding_path = _normalize_state_path(record.get("path"))
+            finding_path = normalize_state_path(record.get("path"))
             if finding_path in deleted_set:
                 # Deleted source is recorded metadata, not an omission: the whole file is gone.
                 evidence = "file-deleted"

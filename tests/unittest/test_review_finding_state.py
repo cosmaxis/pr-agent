@@ -1285,3 +1285,26 @@ def test_state_validation_rejects_anchor_id_mismatch():
     parsed = parse_review_state(f"<!-- pr-agent-review-state:v1\n{json.dumps(bad)}\n-->")
     assert parsed.present is True
     assert parsed.valid is False
+
+
+def test_codex_repro_anchor_collision_exact_location_preferred_over_tolerance():
+    def collision(line, body):
+        return {"path": "app.py", "body": body, "line_start": line, "line_end": line,
+                "anchor_symbol": "__init__", "anchor_rule": "unchecked", "anchor_cause": "lookup may be None"}
+
+    first, second = collision(10, "first class lookup"), collision(12, "second class lookup")
+    run1 = reconcile_review_findings(None, [first, second], allow_resolution=False, head_sha="head-1")
+    ids = {item["line_start"]: item["finding_id"] for item in run1.state["findings"]}
+    assert len(set(ids.values())) == 2
+
+    # Only the line-10 defect is reported; the line-12 record is within tolerance but is a
+    # distinct location, so the exact quoted location wins and the absent record resolves.
+    run2 = reconcile_review_findings(
+        run1.state, [dict(first, body="first reworded")], allow_resolution=True, head_sha="head-2",
+    )
+    records = {item["finding_id"]: item for item in run2.state["findings"]}
+    assert records[ids[10]]["state"] == "ACTIVE"
+    assert records[ids[10]]["body"] == "first reworded"
+    assert records[ids[12]]["state"] == "RESOLVED"
+    assert run2.ambiguous_ids == ()
+    assert run2.incomplete is False

@@ -2283,3 +2283,21 @@ def test_codex_repro_chunked_cut_legacy_location_match_not_resolved(monkeypatch)
     assert result.incomplete is True
     assert reworded_id in result.ambiguous_ids
     assert {item["state"] for item in result.state["findings"]} == {"ACTIVE"}
+
+
+def test_codex_repro_same_head_evidence_normalizes_dot_slash_path():
+    from pr_agent.algo.types import FilePatchInfo
+
+    previous = reconcile_review_findings(
+        None, [{"path": "./app.py", "body": "b", "line_start": 2, "line_end": 2,
+                "existing_code": "    lock.release()"}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    assert previous["findings"][0]["path"] == "./app.py"
+    finding_id = previous["findings"][0]["finding_id"]
+    diff_file = FilePatchInfo(base_file="", head_file="def save():\n    lock.acquire()\n    return value\n",
+                              patch="", filename="app.py")
+
+    evidence = PRReviewer._same_head_absence_evidence(previous, [], [diff_file])
+
+    assert evidence == {finding_id: "quoted-code-absent"}

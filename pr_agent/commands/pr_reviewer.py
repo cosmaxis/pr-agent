@@ -75,6 +75,7 @@ from pr_agent.algo.review_finding_state import (
     append_review_state,
     history_matching_ids,
     normalize_findings,
+    normalize_state_path,
     parse_review_state,
     reconcile_review_findings,
     render_lifecycle_summary,
@@ -1665,7 +1666,7 @@ class PRReviewer:
             finding_id = record.get("finding_id")
             if not isinstance(finding_id, str) or not finding_id or finding_id in current_ids:
                 continue
-            path = str(record.get("path") or "").strip().strip(chr(96)).lstrip("/")
+            path = normalize_state_path(record.get("path"))
             proof = same_head_absence_evidence(record, files_by_name.get(path))
             if proof:
                 evidence[finding_id] = proof
