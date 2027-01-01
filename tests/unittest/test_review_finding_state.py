@@ -1040,7 +1040,9 @@ def test_absence_evidence_checker():
     # Patch-only file: quoted code present in the patch or absent from it.
     patch = "+\n@@ -1,2 +1,3 @@\n+def save():\n+    lock.release()\n"
     assert same_head_absence_evidence(record(existing_code="    lock.release()"), diff("", patch)) is None
-    assert same_head_absence_evidence(record(existing_code="    lock.acquire()"), diff("", patch)) == "quoted-code-absent"
+    assert same_head_absence_evidence(
+        record(existing_code="    lock.acquire()"), diff("", patch)
+    ) == "quoted-code-absent"
     # Missing or unreadable file content gives no evidence.
     assert same_head_absence_evidence(record(existing_code="x"), None) is None
     broken = FilePatchInfo(base_file="", head_file="def save():\n", patch="", filename="app.py",
@@ -1049,7 +1051,7 @@ def test_absence_evidence_checker():
 
 
 def test_deleted_file_resolves_active_finding_on_recorded_deletion_evidence():
-    previous = sweep = reconcile_review_findings(
+    previous = reconcile_review_findings(
         None,
         [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3},
          {"path": "kept.py", "body": "Kept file defect.", "line_start": 4, "line_end": 4}],

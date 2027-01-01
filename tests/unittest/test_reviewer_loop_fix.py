@@ -9,8 +9,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
-
 from pr_agent.algo.comment_identity import PRReviewHeader
 from pr_agent.algo.review_finding_state import (
     normalize_finding,

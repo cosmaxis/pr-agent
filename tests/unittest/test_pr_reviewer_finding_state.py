@@ -1884,7 +1884,8 @@ def test_anchor_fields_flow_from_review_issue_into_state_identity():
     reworded = dict(issue, issue_content="A different wording of the same defect.", start_line=9, end_line=11)
     assert (normalize_finding(PRReviewer._review_finding_from_issue(reworded))["finding_id"]
             == normalized["finding_id"])
-    assert (normalize_finding(PRReviewer._review_finding_from_issue(dict(issue, anchor_rule="other-rule")))["finding_id"]
+    other_rule = dict(issue, anchor_rule="other-rule")
+    assert (normalize_finding(PRReviewer._review_finding_from_issue(other_rule))["finding_id"]
             != normalized["finding_id"])
 
 

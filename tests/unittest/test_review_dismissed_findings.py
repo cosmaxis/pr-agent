@@ -4,19 +4,16 @@ The persistent state only knows findings PR-Agent resolved itself, so the dismis
 threads: a key-issue thread PR-Agent opened and someone else resolved reaches the model as "dismissed".
 """
 import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from pr_agent.algo.comment_identity import PRReviewHeader
 from pr_agent.algo.findings import Finding
 from pr_agent.algo.inline_comment_dedup import key_issue_body_with_markers
 from pr_agent.algo.review_finding_state import (
     normalize_finding,
     reconcile_review_findings,
     render_previous_findings,
-    serialize_review_state,
 )
 from pr_agent.algo.types import FilePatchInfo
 from pr_agent.commands.pr_reviewer import PRReviewer
