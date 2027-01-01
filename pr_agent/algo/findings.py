@@ -25,6 +25,9 @@ class Finding:
     score: int | float | str | None = None
     confidence: int | None = None
     reply: str | None = None
+    anchor_symbol: str | None = None
+    anchor_rule: str | None = None
+    anchor_cause: str | None = None
 
     @property
     def rendered_body(self) -> str:
@@ -53,6 +56,13 @@ class Finding:
             confidence = None
         existing_code = issue.get("existing_code")
         improved_code = issue.get("improved_code")
+
+        def _text(key: str) -> str | None:
+            value = issue.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+            return None
+
         return cls(
             path=path,
             body=body,
@@ -62,6 +72,9 @@ class Finding:
             existing_code=existing_code if isinstance(existing_code, str) else None,
             improved_code=improved_code if isinstance(improved_code, str) else None,
             confidence=confidence,
+            anchor_symbol=_text("anchor_symbol"),
+            anchor_rule=_text("anchor_rule"),
+            anchor_cause=_text("anchor_cause"),
         )
 
 

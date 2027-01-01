@@ -28,6 +28,7 @@ Determining what to flag:
 {%- endif %}
 
 Constructing comments:
+- For every key issue always fill `anchor_symbol`, `anchor_rule` and `anchor_cause` in addition to the location: `anchor_symbol` is the exact name of the function, method, class or constant the cited lines belong to (or null when no single symbol applies), `anchor_rule` is a short lowercase kebab-case defect class such as `unchecked-return` or `missing-guard`, and `anchor_cause` is a short root-cause phrase of at most 12 words that describes the defective behavior itself, not the fix or the surrounding prose. Keep the same anchor when the same defect recurs; do not copy the issue wording into these fields.
 - Be direct about why something is a problem and the realistic scenario where it manifests.
 - Communicate severity accurately. Do not overstate impact. If an issue only arises under specific inputs or environments, say so upfront.
 - Keep each issue description concise. Write so the reader grasps the point immediately without close reading.
@@ -79,6 +80,9 @@ class KeyIssuesComponentLink(BaseModel):
 {%- if min_finding_confidence %}
     confidence: int = Field(description="An integer from 0 to 10: how certain you are that this is a real issue introduced by this PR that will matter in practice. 9-10: verified from the visible code, and the trigger scenario is concrete. 7-8: very likely, and depends only on reasonable assumptions about code outside the diff. 5-6: plausible but unverified from the diff.")
 {%- endif %}
+    anchor_symbol: Optional[str] = Field(default=None, description="The exact name of the function, method, class or constant that the cited lines belong to, copied from the code, or null when no single symbol applies.")
+    anchor_rule: Optional[str] = Field(default=None, description="A short lowercase kebab-case defect class, for example 'unchecked-return', 'missing-guard' or 'wrong-default'.")
+    anchor_cause: Optional[str] = Field(default=None, description="A short root-cause phrase of at most 12 words naming the defective behavior itself, not the fix or the issue prose.")
 
 {%- if require_todo_scan %}
 class TodoSection(BaseModel):
@@ -238,6 +242,12 @@ review:
         return cache.get(key)  # may be None
       improved_code: |
         return cache.get(key, default)  # fall back to the default
+      anchor_symbol: |
+        read_cache
+      anchor_rule: |
+        missing-default
+      anchor_cause: |
+        cache lookup returns None for a missing key
 {%- if min_finding_confidence %}
       confidence: 8
 {%- endif %}
@@ -435,6 +445,12 @@ review:
       existing_code: |
         ...
       improved_code: |
+        ...
+      anchor_symbol: |
+        ...
+      anchor_rule: |
+        ...
+      anchor_cause: |
         ...
 {%- if min_finding_confidence %}
       confidence: ...

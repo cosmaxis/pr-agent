@@ -1860,3 +1860,30 @@ def test_low_confidence_filtering_prevents_resolution(monkeypatch, threshold, ex
 
     assert reviewer.low_confidence_filtered_count == (0 if expect_resolution else 1)
     assert bool(reviewer._review_state_result.resolved_ids) is expect_resolution
+
+
+def test_anchor_fields_flow_from_review_issue_into_state_identity():
+    from pr_agent.algo.output_models import KeyIssuesComponentLink
+
+    issue = {
+        "relevant_file": "app.py", "issue_header": "Possible Issue",
+        "issue_content": "The lock is never released.", "start_line": 2, "end_line": 2,
+        "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+        "anchor_cause": "lock acquired without release",
+    }
+    parsed = KeyIssuesComponentLink.model_validate(issue)
+    assert parsed.anchor_symbol == "_save"
+    assert parsed.anchor_rule == "unreleased-lock"
+    assert parsed.anchor_cause == "lock acquired without release"
+    finding = PRReviewer._review_finding_from_issue(issue)
+    normalized = normalize_finding(finding)
+    assert normalized["anchor_symbol"] == "_save"
+    assert normalized["anchor_rule"] == "unreleased-lock"
+    assert normalized["anchor_cause"] == "lock acquired without release"
+    assert normalized["finding_id"] != normalized["legacy_finding_id"]
+
+    reworded = dict(issue, issue_content="A different wording of the same defect.", start_line=9, end_line=11)
+    assert (normalize_finding(PRReviewer._review_finding_from_issue(reworded))["finding_id"]
+            == normalized["finding_id"])
+    assert (normalize_finding(PRReviewer._review_finding_from_issue(dict(issue, anchor_rule="other-rule")))["finding_id"]
+            != normalized["finding_id"])

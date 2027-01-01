@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping
@@ -43,6 +44,11 @@ class ReconciliationResult:
     changed: bool
     resolved_ids: tuple[str, ...]
     reopened_ids: tuple[str, ...]
+    ambiguous_ids: tuple[str, ...] = ()
+    migrated_ids: tuple[str, ...] = ()
+    # Findings left ACTIVE because same-head verification had no positive evidence.
+    unverified_ids: tuple[str, ...] = ()
+    incomplete: bool = False
 
 
 def _timestamp(value: str | None) -> str:
@@ -51,18 +57,63 @@ def _timestamp(value: str | None) -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+ANCHOR_FIELDS = ("anchor_symbol", "anchor_rule", "anchor_cause")
+
+
+def _normalize_anchor_text(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return _WHITESPACE_RE.sub(" ", value).strip().lower()
+
+
+def _legacy_fingerprint(path: str, body: str) -> str:
+    # Prose identity kept from the first schema: it ignores whitespace and case so a re-wrapped
+    # or re-capitalised finding keeps its legacy id, and old state markers stay readable.
+    return key_issue_fingerprint(path, _WHITESPACE_RE.sub(" ", body).lower())
+
+
+def _anchor_values(finding: Finding | Mapping[str, Any]) -> dict[str, str]:
+    values = {}
+    for key in ANCHOR_FIELDS:
+        raw = getattr(finding, key, None) if isinstance(finding, Finding) else finding.get(key)
+        text = _normalize_anchor_text(raw)
+        if text:
+            values[key] = text
+    return values
+
+
+def _anchor_fingerprint(path: str, anchors: Mapping[str, str]) -> str | None:
+    if not anchors:
+        return None
+    key = "anchor|{}|{}|{}|{}".format(
+        path,
+        anchors.get("anchor_symbol", ""),
+        anchors.get("anchor_rule", ""),
+        anchors.get("anchor_cause", ""),
+    )
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
 def normalize_finding(finding: Finding | Mapping[str, Any]) -> dict[str, Any] | None:
-    """Return the stable, display-oriented fields needed for reconciliation."""
+    """Return the stable, display-oriented fields needed for reconciliation.
+
+    ``finding_id`` is derived from the location plus the symbol/rule/cause anchor when the
+    finding carries one, and falls back to the legacy prose fingerprint otherwise. The prose
+    fingerprint is always kept as ``legacy_finding_id`` so state written before anchors existed
+    stays readable and matchable.
+    """
     if isinstance(finding, Finding):
         path = finding.path
         body = finding.rendered_body.strip()
         start = finding.line_start
         end = finding.line_end
+        existing_code = finding.existing_code
     elif isinstance(finding, Mapping):
         path = str(finding.get("path") or "").strip()
         body = str(finding.get("body") or "").strip()
         start = _as_line(finding.get("line_start"))
         end = _as_line(finding.get("line_end"))
+        existing_code = finding.get("existing_code")
     else:
         return None
     path = path.strip().strip(chr(96)).lstrip("/")
@@ -71,18 +122,24 @@ def normalize_finding(finding: Finding | Mapping[str, Any]) -> dict[str, Any] | 
 
     # The fingerprint ignores whitespace so re-wrapped prose stays the same finding, but the
     # body is what the resolved section renders, so it keeps the line breaks the reviewer used.
-    finding_id = key_issue_fingerprint(path, _WHITESPACE_RE.sub(" ", body).lower())
+    legacy_id = _legacy_fingerprint(path, body)
+    anchors = _anchor_values(finding)
+    anchor_id = _anchor_fingerprint(path, anchors)
     if start is not None and end is None:
         end = start
     if start is not None and end is not None and end < start:
         end = start
 
     normalized = {
-        "finding_id": finding_id,
+        "finding_id": anchor_id or legacy_id,
         "state": "ACTIVE",
         "body": body,
         "path": path,
+        "legacy_finding_id": legacy_id,
     }
+    normalized.update(anchors)
+    if isinstance(existing_code, str) and existing_code.strip():
+        normalized["existing_code"] = existing_code.strip("\n")
     if start is not None:
         normalized["line_start"] = start
     if end is not None:
@@ -122,6 +179,9 @@ def _is_valid_state(state: Any) -> bool:
             return False
         for key in ("path", "body"):
             if not isinstance(finding.get(key), str) or not finding[key]:
+                return False
+        for key in ("legacy_finding_id", *ANCHOR_FIELDS, "existing_code", "resolution_evidence"):
+            if key in finding and (not isinstance(finding[key], str) or not finding[key]):
                 return False
     return True
 
@@ -193,6 +253,107 @@ def _retained_findings(
     )
 
 
+def _previous_legacy_id(record: Mapping[str, Any]) -> str:
+    legacy = record.get("legacy_finding_id")
+    if isinstance(legacy, str) and legacy:
+        return legacy
+    return _legacy_fingerprint(str(record.get("path") or ""), str(record.get("body") or ""))
+
+
+def _record_anchor_values(record: Mapping[str, Any]) -> dict[str, str]:
+    values = {}
+    for key in ANCHOR_FIELDS:
+        text = _normalize_anchor_text(record.get(key))
+        if text:
+            values[key] = text
+    return values
+
+
+def _finding_has_anchor(finding: Mapping[str, Any]) -> bool:
+    return bool(_record_anchor_values(finding))
+
+
+def _finding_range(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
+    start = _as_line(record.get("line_start"))
+    end = _as_line(record.get("line_end")) or start
+    return start, end
+
+
+def _near_line_ranges(left: tuple[int | None, int | None], right: tuple[int | None, int | None],
+                      tolerance: int = 3) -> bool:
+    left_start, left_end = left
+    right_start, right_end = right
+    if left_start is None and right_start is None:
+        return True
+    if left_start is None or right_start is None:
+        return False
+    left_end = left_end or left_start
+    right_end = right_end or right_start
+    return left_start <= right_end + tolerance and right_start <= left_end + tolerance
+
+
+def _match_current_to_previous(
+    previous_findings: list[dict[str, Any]],
+    current: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, str], set[str], set[str]]:
+    """Pair current findings with stored ones by anchor/legacy identity, never silently.
+
+    Returns (matches, match_kind, ambiguous_current_ids, migrated_current_ids). A current
+    finding whose plausible matches point at more than one stored record, or a stored record
+    claimed by more than one current finding, is ambiguous: it stays unmatched and is
+    reported. A current finding with an anchor that only matches a pre-anchor stored record
+    by nearby location is migrated to the anchor identity and reported as ambiguous too.
+    """
+    previous_by_id = {finding["finding_id"]: finding for finding in previous_findings}
+    legacy_previous = [finding for finding in previous_findings if not _record_anchor_values(finding)]
+    previous_by_legacy: dict[str, list[dict[str, Any]]] = {}
+    for finding in previous_findings:
+        previous_by_legacy.setdefault(_previous_legacy_id(finding), []).append(finding)
+
+    matches: dict[str, dict[str, Any]] = {}
+    match_kind: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for finding in current:
+        finding_id = finding["finding_id"]
+        candidates: dict[str, str] = {}
+        previous = previous_by_id.get(finding_id)
+        if previous is not None:
+            candidates[previous["finding_id"]] = "id"
+        for previous in previous_by_legacy.get(finding["legacy_finding_id"], []):
+            candidates.setdefault(previous["finding_id"], "legacy")
+        if _finding_has_anchor(finding):
+            for previous in legacy_previous:
+                if previous["finding_id"] in candidates or previous.get("path") != finding["path"]:
+                    continue
+                if _near_line_ranges(_finding_range(previous), _finding_range(finding)):
+                    candidates.setdefault(previous["finding_id"], "location")
+        if not candidates:
+            continue
+        if len(candidates) > 1:
+            ambiguous.add(finding_id)
+            continue
+        previous_id, kind = next(iter(candidates.items()))
+        matches[finding_id] = previous_by_id[previous_id]
+        match_kind[finding_id] = kind
+
+    claimed: dict[str, list[str]] = {}
+    for finding_id, previous in matches.items():
+        claimed.setdefault(previous["finding_id"], []).append(finding_id)
+    for finding_ids in claimed.values():
+        if len(finding_ids) > 1:
+            for finding_id in finding_ids:
+                ambiguous.add(finding_id)
+                matches.pop(finding_id, None)
+                match_kind.pop(finding_id, None)
+
+    current_by_id = {finding["finding_id"]: finding for finding in current}
+    migrated = {
+        finding_id for finding_id, previous in matches.items()
+        if not _record_anchor_values(previous) and _finding_has_anchor(current_by_id[finding_id])
+    }
+    return matches, match_kind, ambiguous, migrated
+
+
 def reconcile_review_findings(
     previous_state: Mapping[str, Any] | None,
     current_findings: Iterable[Finding | Mapping[str, Any]],
@@ -209,6 +370,9 @@ def reconcile_review_findings(
     Resolution is deliberately conservative. The caller must only pass
     allow_resolution=True for a successful, complete full review, and the
     previous and current reviewed HEADs must both be known and different.
+    Findings are paired with history by anchor identity, falling back to the legacy prose
+    fingerprint and, for pre-anchor records, a nearby-location migration. Ambiguous pairs
+    are reported and block resolution for the run instead of being merged or dropped.
     """
     now = _timestamp(timestamp)
     current = normalize_findings(current_findings)
@@ -229,21 +393,39 @@ def reconcile_review_findings(
     )
     previous_by_id = {finding["finding_id"]: finding for finding in previous_findings}
     current_by_id = {finding["finding_id"]: finding for finding in current}
+    matches, match_kind, ambiguous_current, migrated = _match_current_to_previous(previous_findings, current)
+    # Only nearby-location migration is a guess; it is reported as ambiguous and holds resolution.
+    location_migrations = {finding_id for finding_id in migrated if match_kind.get(finding_id) == "location"}
+    ambiguous_ids = set(ambiguous_current) | location_migrations
+    incomplete = bool(ambiguous_ids)
+    resolved_allowed = resolution_allowed and not incomplete
     reconciled: dict[str, dict[str, Any]] = {}
     resolved_ids: list[str] = []
     reopened_ids: list[str] = []
     changed = previous_state is None and bool(current)
+    handled_previous_ids = {previous["finding_id"] for previous in matches.values()}
 
     for finding_id, current_finding in current_by_id.items():
-        previous = previous_by_id.get(finding_id)
+        previous = matches.get(finding_id)
         if previous is None:
+            if finding_id in ambiguous_current and finding_id in previous_by_id:
+                # Ambiguous identity against a stored record: keep history intact, add nothing.
+                handled_previous_ids.add(finding_id)
+                reconciled[finding_id] = copy.deepcopy(previous_by_id[finding_id])
+                continue
             record = dict(current_finding)
             record.update(first_seen=now, last_seen=now)
             changed = True
         else:
             record = copy.deepcopy(previous)
             old_state = record.get("state")
-            record.update(current_finding)
+            keep_previous_identity = match_kind[finding_id] == "legacy" and finding_id not in migrated
+            if keep_previous_identity:
+                record.update({key: value for key, value in current_finding.items() if key != "finding_id"})
+            else:
+                record.update(current_finding)
+                if previous["finding_id"] != finding_id:
+                    record["migrated_from"] = previous["finding_id"]
             record["state"] = "ACTIVE"
             record["last_seen"] = now
             if old_state == "RESOLVED":
@@ -254,13 +436,13 @@ def reconcile_review_findings(
                 changed = True
         if head_sha:
             record["last_seen_head_sha"] = head_sha
-        reconciled[finding_id] = record
+        reconciled[record["finding_id"]] = record
 
     for finding_id, previous in previous_by_id.items():
-        if finding_id in current_by_id:
+        if finding_id in handled_previous_ids or finding_id in reconciled:
             continue
         record = copy.deepcopy(previous)
-        if record.get("state") == "ACTIVE" and resolution_allowed:
+        if record.get("state") == "ACTIVE" and resolved_allowed:
             record["state"] = "RESOLVED"
             record["resolved_at"] = now
             if head_sha:
@@ -272,16 +454,20 @@ def reconcile_review_findings(
         reconciled[finding_id] = record
 
     excluded = sorted({str(path) for path in (excluded_files or []) if path})
+    complete = bool(allow_resolution) and not incomplete
+    last_run = {
+        "complete": complete,
+        "excluded_files": excluded,
+        "head_sha": head_sha,
+        "kind": "full" if complete else "partial",
+        "run_id": run_id,
+    }
+    if ambiguous_ids:
+        last_run["ambiguous_matches"] = sorted(ambiguous_ids)
     state = {
         "schema_version": STATE_SCHEMA_VERSION,
         "findings": _retained_findings(reconciled.values(), max_resolved_findings),
-        "last_run": {
-            "complete": bool(allow_resolution),
-            "excluded_files": excluded,
-            "head_sha": head_sha,
-            "kind": "full" if allow_resolution else "partial",
-            "run_id": run_id,
-        },
+        "last_run": last_run,
     }
     if previous_state is not None and state["findings"] != previous_state.get("findings", []):
         changed = True
@@ -290,6 +476,9 @@ def reconcile_review_findings(
         changed=changed,
         resolved_ids=tuple(sorted(resolved_ids)),
         reopened_ids=tuple(sorted(reopened_ids)),
+        ambiguous_ids=tuple(sorted(ambiguous_ids)),
+        migrated_ids=tuple(sorted(migrated)),
+        incomplete=incomplete,
     )
 
 

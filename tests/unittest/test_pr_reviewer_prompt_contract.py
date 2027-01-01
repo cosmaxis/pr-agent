@@ -477,3 +477,15 @@ def test_ci_extra_instructions_not_duplicated(monkeypatch, review_extra, suggest
     reviewer = _build_reviewer(monkeypatch)
 
     assert reviewer.vars["extra_instructions"] == expected
+
+
+def test_prompt_schema_lists_anchor_fields(monkeypatch):
+    reviewer = _build_reviewer(monkeypatch)
+    system = _render_review_prompt(reviewer.vars, "system")
+
+    for field in ("anchor_symbol: Optional[str] = Field(", "anchor_rule: Optional[str] = Field(",
+                  "anchor_cause: Optional[str] = Field("):
+        assert field in system
+    assert "Keep the same anchor when the same defect recurs" in system
+    for field in ("anchor_symbol: |", "anchor_rule: |", "anchor_cause: |"):
+        assert field in system

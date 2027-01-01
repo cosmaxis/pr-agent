@@ -515,7 +515,10 @@ def test_finding_id_unchanged_by_fix():
         Finding.from_review_issue({**issue, "existing_code": "lock.acquire()", "improved_code": "with lock: ..."})
     )
 
-    assert with_fix == plain
+    assert with_fix["finding_id"] == plain["finding_id"]
+    # The quoted defective code is kept as same-head verification evidence, not as identity.
+    assert with_fix["existing_code"] == "lock.acquire()"
+    assert "existing_code" not in plain
 
 
 @pytest.mark.parametrize("field", ["body", "path", "excluded_files"])
@@ -590,3 +593,207 @@ def test_resolved_finding_body_preserves_state_marker_integrity():
     assert "Preserve this explanation." in visible
     assert parsed.state["findings"][0]["body"] == prose
     assert parsed.state["findings"][0]["finding_id"] == active["findings"][0]["finding_id"]
+
+
+def _anchored(body="The lock is never released.", path="app.py", start=10, end=10, **anchor):
+    return {
+        "body": body,
+        "path": path,
+        "line_start": start,
+        "line_end": end,
+        "anchor_symbol": anchor.get("symbol", "_save"),
+        "anchor_rule": anchor.get("rule", "unreleased-lock"),
+        "anchor_cause": anchor.get("cause", "lock acquired without release"),
+    }
+
+
+def test_anchor_identity_matches_a_reworded_finding():
+    first = reconcile_review_findings(
+        None, [_anchored()], allow_resolution=True, head_sha="head-1", timestamp="2026-01-01T00:00:00Z",
+    )
+    finding_id = first.state["findings"][0]["finding_id"]
+    second = reconcile_review_findings(
+        first.state,
+        [_anchored(body="The error path leaves the lock held.", start=14, end=16)],
+        allow_resolution=True, head_sha="head-2", timestamp="2026-01-01T00:01:00Z",
+    )
+
+    assert len(second.state["findings"]) == 1
+    record = second.state["findings"][0]
+    assert record["finding_id"] == finding_id
+    assert record["state"] == "ACTIVE"
+    assert record["first_seen"] == "2026-01-01T00:00:00Z"
+    assert record["last_seen"] == "2026-01-01T00:01:00Z"
+    assert record["body"] == "The error path leaves the lock held."
+    assert second.reopened_ids == ()
+    assert second.ambiguous_ids == ()
+    assert second.incomplete is False
+
+
+def test_anchor_identity_keeps_a_genuinely_new_defect_at_the_same_lines_separate():
+    first = reconcile_review_findings(
+        None, [_anchored()], allow_resolution=False, head_sha="head-1", timestamp="2026-01-01T00:00:00Z",
+    )
+    second = reconcile_review_findings(
+        first.state,
+        [_anchored(body="A different defect.", rule="wrong-order", cause="release before use")],
+        allow_resolution=False, head_sha="head-1", timestamp="2026-01-01T00:01:00Z",
+    )
+
+    assert len(second.state["findings"]) == 2
+    assert {record["state"] for record in second.state["findings"]} == {"ACTIVE"}
+
+
+def test_anchor_identity_ignores_anchor_case_and_whitespace():
+    first = reconcile_review_findings(
+        None, [_anchored()], allow_resolution=False, head_sha="head-1",
+    )
+    second = reconcile_review_findings(
+        first.state,
+        [_anchored(symbol="  _SAVE ", rule="Unreleased-Lock", cause="lock acquired   without release")],
+        allow_resolution=False, head_sha="head-1",
+    )
+
+    assert len(second.state["findings"]) == 1
+    assert second.state["findings"][0]["finding_id"] == first.state["findings"][0]["finding_id"]
+
+
+def test_anchor_state_round_trips_and_rejects_bad_anchor_types():
+    state = reconcile_review_findings(
+        None, [dict(_anchored(), existing_code="lock.acquire()\nreturn")],
+        allow_resolution=True, head_sha="head-1",
+    ).state
+
+    marker = serialize_review_state(state)
+    parsed = parse_review_state(f"review\n{marker}")
+
+    assert parsed.valid and parsed.state == state
+    record = parsed.state["findings"][0]
+    assert record["anchor_symbol"] == "_save"
+    assert record["anchor_rule"] == "unreleased-lock"
+    assert record["anchor_cause"] == "lock acquired without release"
+    assert record["existing_code"] == "lock.acquire()\nreturn"
+    assert record["legacy_finding_id"]
+
+    bad = json.loads(json.dumps(state))
+    bad["findings"][0]["anchor_rule"] = 7
+    parsed_bad = parse_review_state(
+        f"<!-- pr-agent-review-state:v1\n{json.dumps(bad)}\n-->"
+    )
+    assert parsed_bad.present is True
+    assert parsed_bad.valid is False
+
+
+def test_legacy_record_migrates_to_anchor_identity_and_reports_it():
+    legacy = _finding("The lock is never released.")
+    legacy_state = reconcile_review_findings(
+        None, [legacy], allow_resolution=True, head_sha="head-1", timestamp="2026-01-01T00:00:00Z",
+    ).state
+    # Emulate a state marker written before anchors existed: finding_id is the prose fingerprint
+    # and neither anchor fields nor legacy_finding_id are stored.
+    old_record = dict(legacy_state["findings"][0])
+    old_record.pop("legacy_finding_id")
+    legacy_state = {**legacy_state, "findings": [old_record]}
+    assert "anchor_symbol" not in old_record
+    assert "legacy_finding_id" not in old_record
+    parsed_old = parse_review_state(f"review\n{serialize_review_state(legacy_state)}")
+    assert parsed_old.valid is True
+
+    reworded = _anchored(body="The lock stays held after an error.")
+    migrated = reconcile_review_findings(
+        legacy_state, [reworded], allow_resolution=True, head_sha="head-2", timestamp="2026-01-01T00:01:00Z",
+    )
+
+    assert migrated.incomplete is True
+    assert migrated.ambiguous_ids == (migrated.state["findings"][0]["finding_id"],)
+    assert migrated.migrated_ids == migrated.ambiguous_ids
+    assert migrated.state["last_run"]["complete"] is False
+    assert migrated.state["last_run"]["kind"] == "partial"
+    assert migrated.state["last_run"]["ambiguous_matches"] == list(migrated.ambiguous_ids)
+    assert len(migrated.state["findings"]) == 1
+    record = migrated.state["findings"][0]
+    assert record["finding_id"] != old_record["finding_id"]
+    assert record["migrated_from"] == old_record["finding_id"]
+    assert record["first_seen"] == "2026-01-01T00:00:00Z"
+    assert record["anchor_symbol"] == "_save"
+
+
+def test_unambiguous_legacy_prose_match_keeps_identity_and_upgrades_schema():
+    legacy = _finding("The lock is never released.")
+    legacy_state = reconcile_review_findings(
+        None, [legacy], allow_resolution=True, head_sha="head-1",
+    ).state
+    old_id = legacy_state["findings"][0]["finding_id"]
+
+    result = reconcile_review_findings(
+        legacy_state, [_finding("the lock is never released.")], allow_resolution=True, head_sha="head-1",
+    )
+
+    assert len(result.state["findings"]) == 1
+    assert result.state["findings"][0]["finding_id"] == old_id
+    assert result.state["findings"][0]["legacy_finding_id"] == old_id
+    assert result.incomplete is False
+    assert result.migrated_ids == ()
+
+
+def test_ambiguous_anchor_and_location_candidates_keep_history_and_mark_incomplete():
+    legacy = _finding("The lock is never released.")  # app.py lines 10-10, no anchor
+    legacy_state = reconcile_review_findings(
+        None, [legacy], allow_resolution=True, head_sha="head-1",
+    ).state
+    legacy_state["findings"][0].pop("legacy_finding_id")
+    legacy_id = legacy_state["findings"][0]["finding_id"]
+    anchor_id = normalize_finding(_anchored())["finding_id"]
+    # Two stored records plausibly denote the same defect: one legacy prose record and one
+    # anchor record with the same body at the same place.
+    previous = {
+        "schema_version": 1,
+        "findings": [
+            {**legacy_state["findings"][0]},
+            {**normalize_finding(_anchored()), "first_seen": "2026-01-01T00:00:00Z",
+             "last_seen": "2026-01-01T00:00:00Z"},
+        ],
+        "last_run": {"complete": True, "excluded_files": [], "head_sha": "head-1", "kind": "full", "run_id": ""},
+    }
+    assert anchor_id != legacy_id
+
+    result = reconcile_review_findings(
+        previous, [_anchored()], allow_resolution=True, head_sha="head-2",
+        timestamp="2026-01-01T00:02:00Z",
+    )
+
+    assert result.ambiguous_ids == (anchor_id,)
+    assert result.incomplete is True
+    assert result.resolved_ids == ()
+    assert result.state["last_run"]["complete"] is False
+    assert result.state["last_run"]["kind"] == "partial"
+    assert result.state["last_run"]["ambiguous_matches"] == [anchor_id]
+    # Neither record is silently merged or dropped.
+    ids = {record["finding_id"] for record in result.state["findings"]}
+    assert ids == {legacy_id, anchor_id}
+    assert {record["state"] for record in result.state["findings"]} == {"ACTIVE"}
+
+
+def test_two_current_findings_claiming_one_legacy_record_are_both_reported_ambiguous():
+    legacy_state = reconcile_review_findings(
+        None, [_finding("The lock is never released.")], allow_resolution=True, head_sha="head-1",
+    ).state
+    legacy_id = legacy_state["findings"][0]["finding_id"]
+    first = _anchored(body="First defect wording.", rule="unreleased-lock", cause="lock never released")
+    second = _anchored(body="Second defect wording.", rule="double-release", cause="lock released twice")
+    first_id = normalize_finding(first)["finding_id"]
+    second_id = normalize_finding(second)["finding_id"]
+
+    result = reconcile_review_findings(
+        legacy_state, [first, second], allow_resolution=True, head_sha="head-2",
+        timestamp="2026-01-01T00:02:00Z",
+    )
+
+    assert result.ambiguous_ids == tuple(sorted((first_id, second_id)))
+    assert result.incomplete is True
+    assert result.resolved_ids == ()
+    ids = {record["finding_id"] for record in result.state["findings"]}
+    assert legacy_id in ids
+    # The current findings are kept as new active records, not merged into the legacy one or dropped.
+    assert {first_id, second_id} <= ids
+    assert result.state["last_run"]["complete"] is False
