@@ -58,6 +58,15 @@ def _timestamp(value: str | None) -> str:
 
 
 ANCHOR_FIELDS = ("anchor_symbol", "anchor_rule", "anchor_cause")
+# Evidence labels same_head_absence_evidence can return; only these count for verified same-head
+# resolution, so a caller-supplied mapping with an unrelated string cannot resolve a finding.
+SAME_HEAD_ABSENCE_EVIDENCE_CODES = frozenset({
+    "quoted-code-absent",
+    "anchor-symbol-absent",
+    "anchor-range-missing",
+})
+MAX_ANCHOR_SYMBOL_CHARS = 200
+MAX_EXISTING_CODE_CHARS = 4000
 
 
 def _normalize_anchor_text(value: object) -> str:
@@ -377,7 +386,11 @@ def same_head_absence_evidence(record: Mapping[str, Any], diff_file: Any) -> str
     patch = getattr(diff_file, "patch", "") or ""
     existing_code = record.get("existing_code")
     start, end = _finding_range(record)
-    if isinstance(existing_code, str) and existing_code.strip():
+    if (
+        isinstance(existing_code, str)
+        and existing_code.strip()
+        and len(existing_code) <= MAX_EXISTING_CODE_CHARS
+    ):
         quoted = [line.rstrip(" \t") for line in existing_code.replace("\r\n", "\n").strip("\n").split("\n")]
         if head_complete:
             file_lines = head.replace("\r\n", "\n").split("\n")
@@ -398,7 +411,7 @@ def same_head_absence_evidence(record: Mapping[str, Any], diff_file: Any) -> str
             return "quoted-code-absent"
         return None
     symbol = record.get("anchor_symbol")
-    if isinstance(symbol, str) and symbol.strip():
+    if isinstance(symbol, str) and symbol.strip() and len(symbol.strip()) <= MAX_ANCHOR_SYMBOL_CHARS:
         haystack = head if head_complete else "\n".join(part for part in (head, patch) if part)
         if not haystack:
             return None
@@ -566,7 +579,7 @@ def reconcile_review_findings(
                 and not incomplete
             ):
                 candidate = evidence_map.get(finding_id)
-                if isinstance(candidate, str) and candidate.strip():
+                if isinstance(candidate, str) and candidate.strip() in SAME_HEAD_ABSENCE_EVIDENCE_CODES:
                     evidence = candidate.strip()
                     should_resolve = True
                 else:

@@ -1048,6 +1048,9 @@ def test_absence_evidence_checker():
     broken = FilePatchInfo(base_file="", head_file="def save():\n", patch="", filename="app.py",
                            content_fetch_failed=True)
     assert same_head_absence_evidence(record(existing_code="x"), broken) is None
+    # Oversized symbols and quoted code are not compiled into the evidence check.
+    assert same_head_absence_evidence(record(anchor_symbol="x" * 201), diff(head)) is None
+    assert same_head_absence_evidence(record(existing_code="y" * 4001), diff(head)) is None
 
 
 def test_deleted_file_resolves_active_finding_on_recorded_deletion_evidence():
@@ -1131,3 +1134,24 @@ def test_deletions_do_not_block_or_mark_a_complete_review_incomplete():
     records = {item["path"]: item for item in result.state["findings"]}
     assert records["gone.py"]["resolution_evidence"] == "file-deleted"
     assert "resolution_evidence" not in records["fixed.py"]
+
+
+def test_verified_same_head_rejects_unknown_evidence_labels():
+    previous = _same_head_state_with_two_active()
+    ids = _ids_by_path(previous)
+
+    rejected = reconcile_review_findings(
+        previous, [], allow_resolution=True, head_sha="head-1", verified_same_head=True,
+        same_head_evidence={ids["app.py"]: "the model did not repeat it", ids["b.py"]: "file-deleted"},
+    )
+
+    assert rejected.resolved_ids == ()
+    assert rejected.unverified_ids == tuple(sorted((ids["app.py"], ids["b.py"])))
+    assert rejected.incomplete is True
+    assert all(item["state"] == "ACTIVE" for item in rejected.state["findings"])
+
+    accepted = reconcile_review_findings(
+        previous, [], allow_resolution=True, head_sha="head-1", verified_same_head=True,
+        same_head_evidence={ids["app.py"]: "quoted-code-absent", ids["b.py"]: "anchor-range-missing"},
+    )
+    assert len(accepted.resolved_ids) == 2
