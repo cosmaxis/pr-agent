@@ -1907,7 +1907,6 @@ async def test_run_extracts_tickets_only_when_incremental_review_proceeds(monkey
     )
     reviewer.vars = {}
     reviewer.prediction = None
-    reviewer._load_previous_findings_context = MagicMock(return_value="Previous findings")
     git_provider.get_commit_messages.return_value = "1. Fix the parser"
 
     async def extract_tickets(provider, variables):
@@ -1917,8 +1916,7 @@ async def test_run_extracts_tickets_only_when_incremental_review_proceeds(monkey
         extract.assert_awaited_once_with(git_provider, reviewer.vars)
         assert reviewer._raw_prompt_vars["related_tickets"] == reviewer.vars["related_tickets"]
         assert reviewer._raw_prompt_vars.get("commit_messages_str", "") == ("" if valid_anchor else "1. Fix the parser")
-        if not valid_anchor:
-            assert reviewer._raw_prompt_vars["previous_findings"] == "Previous findings"
+        assert "previous_findings" not in reviewer._raw_prompt_vars
 
     extract = AsyncMock(side_effect=extract_tickets)
     retry = AsyncMock(side_effect=predict)

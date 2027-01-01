@@ -1720,41 +1720,36 @@ async def test_persistent_publish_exception_is_visible_for_auto_review(monkeypat
     ]
 
 
-def test_previous_findings_context_gives_the_model_its_earlier_wording(monkeypatch):
+def test_reviewer_vars_and_prompt_carry_no_stored_finding_prose(monkeypatch):
+    from pr_agent.commands import pr_reviewer as pr_reviewer_module
+
     settings = _settings(monkeypatch)
-    issue = {"relevant_file": "app.py", "issue_header": "Possible Bug",
-             "issue_content": "The lock is never released.", "start_line": 2, "end_line": 3}
-    fixed = {"relevant_file": "db.py", "issue_header": "Performance",
-             "issue_content": "The query runs once per row.", "start_line": 7, "end_line": 7}
-    first = reconcile_review_findings(
-        None,
-        [PRReviewer._review_finding_from_issue(issue), PRReviewer._review_finding_from_issue(fixed)],
-        allow_resolution=False,
-        head_sha="head-1",
+    previous = reconcile_review_findings(
+        None, [_finding("The lock is never released.")], allow_resolution=True, head_sha="head-1",
     ).state
-    state = reconcile_review_findings(
-        first, [PRReviewer._review_finding_from_issue(issue)], allow_resolution=True, head_sha="head-2",
-    ).state
-    body = f"{PRReviewHeader.REGULAR.value} 🔍\n\nold review\n\n{serialize_review_state(state)}"
+    old_body = f"{PRReviewHeader.REGULAR.value} 🔍\n\nold review\n\n{serialize_review_state(previous)}"
     provider = MagicMock()
-    provider.get_issue_comments.return_value = [SimpleNamespace(body=body)]
+    provider.get_languages.return_value = {}
+    provider.get_files.return_value = []
+    provider.get_commit_messages.return_value = "1. Fix the parser"
+    provider.get_pr_description.return_value = ("desc", [])
+    provider.get_issue_comments.return_value = [SimpleNamespace(body=old_body)]
     provider.is_supported.side_effect = lambda capability: capability == "get_issue_comments"
-    reviewer = _reviewer(provider)
+    monkeypatch.setattr(pr_reviewer_module, "get_git_provider_with_context", lambda pr_url: provider)
+    monkeypatch.setattr(pr_reviewer_module, "get_main_pr_language", lambda languages, files: "Python")
 
-    context = json.loads(reviewer._load_previous_findings_context())
+    reviewer = PRReviewer(
+        "https://example.test/pull/1", ai_handler=lambda: SimpleNamespace(main_pr_language=None)
+    )
 
-    assert context == [
-        {"state": "active", "relevant_file": "app.py", "start_line": 2, "end_line": 3,
-         "issue_header": "Possible Issue", "issue_content": "The lock is never released."},
-        {"state": "resolved", "relevant_file": "db.py", "start_line": 7, "end_line": 7,
-         "issue_header": "Performance", "issue_content": "The query runs once per row."},
-    ]
-    repeated = dict(issue, issue_header=context[0]["issue_header"], start_line=20, end_line=21)
-    assert (normalize_finding(PRReviewer._review_finding_from_issue(repeated))["finding_id"]
-            == normalize_finding(PRReviewer._review_finding_from_issue(issue))["finding_id"])
-
-    monkeypatch.setitem(settings.pr_reviewer, "max_previous_findings_chars", 0)
-    assert reviewer._load_previous_findings_context() == ""
+    assert not hasattr(PRReviewer, "_load_previous_findings_context")
+    assert "previous_findings" not in reviewer.vars
+    variables = dict(reviewer.vars, num_max_findings=3)
+    environment = Environment(autoescape=True)
+    for half in ("system", "user"):
+        rendered = environment.from_string(getattr(settings.pr_review_prompt, half)).render(variables)
+        assert "The lock is never released." not in rendered
+    assert settings.pr_reviewer.get("max_previous_findings_chars", 8000) is not None
 
 
 def test_render_previous_findings_skips_an_entry_larger_than_the_budget():
@@ -1769,42 +1764,35 @@ def test_render_previous_findings_skips_an_entry_larger_than_the_budget():
 
 
 @pytest.mark.asyncio
-async def test_incremental_fallback_to_full_review_loads_previous_findings(monkeypatch):
+async def test_incremental_fallback_to_full_review_loads_no_previous_findings(monkeypatch):
     _settings(monkeypatch)
     provider = MagicMock()
     reviewer = _reviewer_for_run(provider)
     reviewer.incremental = SimpleNamespace(is_incremental=True, commits_range=None)
-    reviewer._load_previous_findings_context = MagicMock(return_value="[stored findings]")
     _patch_run_dependencies(monkeypatch, reviewer)
 
     await reviewer.run()
 
     assert reviewer.incremental.is_incremental is False
-    assert reviewer._raw_prompt_vars["previous_findings"] == "[stored findings]"
+    assert "previous_findings" not in reviewer._raw_prompt_vars
 
 
 @pytest.mark.asyncio
-async def test_previous_findings_are_dropped_when_they_do_not_fit_the_model(monkeypatch):
+async def test_prompt_budget_failure_is_not_retried_for_earlier_findings(monkeypatch):
     reviewer = _reviewer_for_run(MagicMock())
-    reviewer._raw_prompt_vars = {"previous_findings": "[stored findings]", "related_tickets": []}
-    fitted_findings = []
+    reviewer._raw_prompt_vars = {"related_tickets": []}
+    calls = []
 
     def fit(_pr, raw_vars, _system, _user, _model, **_kwargs):
-        fitted_findings.append(raw_vars["previous_findings"])
-        if raw_vars["previous_findings"]:
-            raise FallbackEligibleError("no room")
-        return raw_vars, MagicMock()
+        calls.append(dict(raw_vars))
+        raise FallbackEligibleError("no room")
 
     monkeypatch.setattr("pr_agent.commands.pr_reviewer.fit_related_tickets_to_prompt_budget", fit)
-    # Unprocessed files keep an empty diff a fallback case; a fully filtered PR skips instead.
-    monkeypatch.setattr("pr_agent.commands.pr_reviewer.get_pr_diff", lambda *_args, **_kwargs: ("", ["app.py"]))
 
-    with pytest.raises(FallbackEligibleError, match="No PR diff"):
+    with pytest.raises(FallbackEligibleError, match="no room"):
         await PRReviewer._prepare_prediction(reviewer, "small-model")
 
-    assert fitted_findings == ["[stored findings]", ""]
-    assert reviewer.vars["previous_findings"] == ""
-    assert reviewer._raw_prompt_vars["previous_findings"] == "[stored findings]"
+    assert len(calls) == 1
 
 
 def test_render_previous_findings_keeps_the_most_recent_active_finding_within_the_budget():
@@ -1819,12 +1807,12 @@ def test_render_previous_findings_keeps_the_most_recent_active_finding_within_th
     assert [entry["relevant_file"] for entry in context] == ["new.py"]
 
 
-def test_previous_findings_render_in_the_user_prompt_only():
+def test_previous_findings_variable_is_ignored_by_both_prompt_halves():
     prompts = get_settings().pr_review_prompt
     variables = defaultdict(str, previous_findings='[{"issue_content": "stored finding"}]', num_max_findings=3)
 
     assert "stored finding" not in Environment(autoescape=True).from_string(prompts.system).render(variables)
-    assert "stored finding" in Environment(autoescape=True).from_string(prompts.user).render(variables)
+    assert "stored finding" not in Environment(autoescape=True).from_string(prompts.user).render(variables)
 
 
 def test_render_previous_findings_uses_exact_json_length_for_unicode_and_escapes():

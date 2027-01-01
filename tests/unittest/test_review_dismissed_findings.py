@@ -163,27 +163,17 @@ def test_dismissed_finding_missing_from_the_state_is_rendered_within_the_budget(
     assert render_previous_findings(None, 0, dismissed) == ""
 
 
-def test_previous_findings_context_feeds_human_resolved_gitlab_threads(monkeypatch):
-    settings = get_settings()
-    monkeypatch.setitem(settings.config, "publish_output", True)
-    monkeypatch.setitem(settings.pr_reviewer, "persistent_comment", True)
-    monkeypatch.setitem(settings.pr_reviewer, "persistent_finding_state", True)
+def test_human_resolved_gitlab_threads_match_the_stored_finding_identity():
     state = reconcile_review_findings(
         None, [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 2, "line_end": 2}],
         allow_resolution=False, head_sha="head-1").state
-    body = f"{PRReviewHeader.REGULAR.value} 🔍\n\nold review\n\n{serialize_review_state(state)}"
     provider = _gitlab_provider([_discussion([_key_issue_note(resolved_by=99)], "human")])
-    provider.get_issue_comments_newest_first = lambda: [SimpleNamespace(body=body, author={"id": _BOT_USER_ID})]
-    provider.is_supported = lambda capability: capability == "get_issue_comments"
     reviewer = _reviewer(provider)
-    reviewer.incremental = SimpleNamespace(is_incremental=False)
-    reviewer._review_state_block_reason = None
 
-    context = json.loads(reviewer._load_previous_findings_context())
+    dismissed = reviewer._load_dismissed_key_issues()
 
-    assert [entry["state"] for entry in context] == ["dismissed"]
-    assert normalize_finding(reviewer._load_dismissed_key_issues()[0])["finding_id"] == \
-        state["findings"][0]["finding_id"]
+    assert len(dismissed) == 1
+    assert normalize_finding(dismissed[0])["finding_id"] == state["findings"][0]["finding_id"]
 
 
 def test_dismissed_entry_too_large_for_the_budget_does_not_fall_back_to_the_active_finding():

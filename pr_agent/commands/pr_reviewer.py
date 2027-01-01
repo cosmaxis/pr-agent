@@ -76,7 +76,6 @@ from pr_agent.algo.review_finding_state import (
     parse_review_state,
     reconcile_review_findings,
     render_lifecycle_summary,
-    render_previous_findings,
 )
 from pr_agent.algo.review_json_output import (
     hosted_markdown_artifact,
@@ -412,11 +411,7 @@ class PRReviewer:
         self._review_state_preserved = False
         self._pending_sink_output = None
         defer_pr_context = _as_bool_setting(get_settings().pr_reviewer.get("per_commit_review", False))
-        self._deferred_previous_findings = defer_pr_context
         self._deferred_commit_messages = defer_pr_context or self.incremental.is_incremental
-        previous_findings = (
-            "" if self._deferred_previous_findings else self._load_previous_findings_context()
-        )
         self.pr_description, self.pr_description_files = (
             self.git_provider.get_pr_description(split_changes_walkthrough=True))
         if (self.pr_description_files and get_settings().get("config.is_auto_command", False) and
@@ -460,7 +455,6 @@ class PRReviewer:
             "artifact_context": get_artifact_context("pr_reviewer"),
             "skills_context": get_skills_context(),
             "repo_context": build_repo_context(self.git_provider),
-            "previous_findings": previous_findings,
             "commit_messages_str": (
                 "" if self._deferred_commit_messages else self.git_provider.get_commit_messages()
             ),
@@ -679,7 +673,6 @@ class PRReviewer:
         reviewed_fingerprints = set(reviewed.values())
         fingerprints = dict(reviewed)
         incremental_args = self.incremental.is_incremental
-        deferred_findings = getattr(self, "_deferred_previous_findings", False)
         deferred_commits = getattr(self, "_deferred_commit_messages", False)
         base_vars = copy.deepcopy(self.vars)
         max_message_tokens = get_settings().config.get("max_commits_tokens", None)
@@ -727,7 +720,6 @@ class PRReviewer:
                 cap_fallback = True
                 self._restore_full_scope()
                 if incremental_args:
-                    self._deferred_previous_findings = True
                     self._deferred_commit_messages = True
                 # A commit that could not be loaded fails this run, which may publish no notice of its own.
                 self._keep_review_failure_notices = bool(unloaded)
@@ -751,8 +743,7 @@ class PRReviewer:
                     self.git_provider.set_commit_review_scope(commit, self.incremental)
                     message = clip_tokens(commit.message, max_message_tokens) if max_message_tokens \
                         else commit.message
-                    self.vars = dict(copy.deepcopy(base_vars), commit_under_review=message, commit_messages_str="",
-                                     previous_findings="")
+                    self.vars = dict(copy.deepcopy(base_vars), commit_under_review=message, commit_messages_str="")
                     self._review_commit = commit
                     self._review_fingerprint = fingerprint
                     get_logger().info(f"Reviewing commit {commit.sha} of PR: {self.pr_url}")
@@ -777,12 +768,9 @@ class PRReviewer:
         finally:
             self._review_commit = None
             if cap_fallback:
-                if not getattr(self, "_deferred_previous_findings", False) and "previous_findings" in self.vars:
-                    base_vars["previous_findings"] = self.vars["previous_findings"]
                 if not getattr(self, "_deferred_commit_messages", False) and "commit_messages_str" in self.vars:
                     base_vars["commit_messages_str"] = self.vars["commit_messages_str"]
             else:
-                self._deferred_previous_findings = deferred_findings or incremental_args
                 self._deferred_commit_messages = deferred_commits or incremental_args
             self.vars = base_vars
             self._restore_full_scope()
@@ -910,13 +898,9 @@ class PRReviewer:
                 if not can_run and self.incremental.is_incremental:
                     return None
                 if not self.incremental.is_incremental:
-                    self._deferred_previous_findings = True
                     self._deferred_commit_messages = True
 
             if self._review_commit is None:
-                if getattr(self, "_deferred_previous_findings", False):
-                    self.vars["previous_findings"] = self._load_previous_findings_context()
-                    self._deferred_previous_findings = False
                 if not self.incremental.is_incremental and getattr(self, "_deferred_commit_messages", False):
                     self.vars["commit_messages_str"] = self.git_provider.get_commit_messages()
                     self._deferred_commit_messages = False
@@ -1400,20 +1384,6 @@ class PRReviewer:
         self._review_state_block_reason = None
         return parse_review_state("")
 
-    def _load_previous_findings_context(self) -> str:
-        """Return the findings stored by earlier reviews as a JSON block for the prompt, or ""."""
-        value = get_settings().pr_reviewer.get("max_previous_findings_chars", 8000)
-        try:
-            max_chars = int(value)
-        except (TypeError, ValueError, OverflowError):
-            get_logger().warning(f"Invalid pr_reviewer.max_previous_findings_chars: {value!r}")
-            return ""
-        if max_chars <= 0 or not self._review_finding_state_enabled():
-            return ""
-        parsed = self._load_review_finding_state()
-        if parsed is None or not parsed.valid:
-            return ""
-        return render_previous_findings(parsed.state, max_chars, self._load_dismissed_key_issues())
 
     def _load_dismissed_key_issues(self) -> list[Finding]:
         """Return inline key issues whose threads indicate an eligible dismissal, newest first.
@@ -1649,29 +1619,15 @@ class PRReviewer:
             ai_handler, "get_output_token_reserve", None
         )
         if raw_prompt_vars is not None:
-            try:
-                self.vars, self.token_handler = fit_related_tickets_to_prompt_budget(
-                    self.git_provider.pr,
-                    raw_prompt_vars,
-                    get_settings().pr_review_prompt.system,
-                    get_settings().pr_review_prompt.user,
-                    model,
-                    ai_handler=ai_handler,
-                    output_token_reserve=output_token_reserve,
-                )
-            except FallbackEligibleError:
-                if not raw_prompt_vars.get("previous_findings"):
-                    raise
-                get_logger().warning(f"Earlier findings do not fit the prompt budget for {model}, omitting them")
-                self.vars, self.token_handler = fit_related_tickets_to_prompt_budget(
-                    self.git_provider.pr,
-                    dict(raw_prompt_vars, previous_findings=""),
-                    get_settings().pr_review_prompt.system,
-                    get_settings().pr_review_prompt.user,
-                    model,
-                    ai_handler=ai_handler,
-                    output_token_reserve=output_token_reserve,
-                )
+            self.vars, self.token_handler = fit_related_tickets_to_prompt_budget(
+                self.git_provider.pr,
+                raw_prompt_vars,
+                get_settings().pr_review_prompt.system,
+                get_settings().pr_review_prompt.user,
+                model,
+                ai_handler=ai_handler,
+                output_token_reserve=output_token_reserve,
+            )
         chunking_enabled = get_settings().pr_reviewer.get("enable_large_pr_chunking", False)
         diff_kwargs = {
             "add_line_numbers_to_hunks": True,

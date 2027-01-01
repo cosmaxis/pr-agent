@@ -370,7 +370,6 @@ def test_review_commit_context(monkeypatch, trim_blocks, estimate_time, commit_m
         require_estimate_contribution_time_cost=estimate_time,
         commit_messages_str=commit_messages,
         description="Description sentinel",
-        previous_findings="Finding sentinel",
         diff="Diff sentinel",
     )
     environment = _prompt_environment(trim_blocks)
@@ -382,8 +381,7 @@ def test_review_commit_context(monkeypatch, trim_blocks, estimate_time, commit_m
     empty_user = environment.from_string(template.user).render(empty_vars)
     if commit_messages.strip():
         assert commit_messages.strip() not in system
-        _assert_fenced(user, reviewer.vars, "Description sentinel", "Finding sentinel")
-        assert user.index("Finding sentinel") < user.index("Diff sentinel")
+        _assert_fenced(user, reviewer.vars, "Description sentinel", "Diff sentinel")
     else:
         assert _COMMIT_LABEL not in user
         assert user == empty_user
@@ -429,22 +427,25 @@ def test_prompt_schema_lists_fix_fields(monkeypatch):
     assert "Include whenever a concrete code change of at most 10 lines fixes this issue" in system
 
 
-def test_prompt_keeps_word_for_word_rule(monkeypatch):
+def test_prompt_has_no_earlier_findings_block(monkeypatch):
     reviewer = _build_reviewer(monkeypatch)
-    reviewer.vars["previous_findings"] = '[{"finding_id": "a1"}]'
+    reviewer.vars["previous_findings"] = (
+        '[{"finding_id": "a1", "issue_header": "Possible Issue", "issue_content": "stored finding wording"}]'
+    )
 
+    system = _render_review_prompt(reviewer.vars, "system")
     user = _render_review_prompt(reviewer.vars, "user")
 
-    assert "report it again with the same issue_header and issue_content, word for word" in user
-    assert "then with the same issue_header and issue_content, word for word, like an active finding" in user
-    assert "Do not report it again unless the current code makes it worse, and then with the same issue_header" in user
+    for prompt in (system, user):
+        assert "stored finding wording" not in prompt
+        assert "Findings from earlier reviews" not in prompt
+        assert "word for word" not in prompt
+        assert "issue_header and issue_content" not in prompt
 
 
-@pytest.mark.parametrize("previous_findings", ["", '[{"finding_id": "a1"}]'])
 @pytest.mark.parametrize("duplicate_prompt_examples", [False, True])
-def test_prompt_renders_with_all_vars(monkeypatch, previous_findings, duplicate_prompt_examples):
+def test_prompt_renders_with_all_vars(monkeypatch, duplicate_prompt_examples):
     reviewer = _build_reviewer(monkeypatch)
-    reviewer.vars["previous_findings"] = previous_findings
     reviewer.vars["duplicate_prompt_examples"] = duplicate_prompt_examples
 
     for half in ("system", "user"):
