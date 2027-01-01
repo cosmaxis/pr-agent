@@ -22,7 +22,7 @@ from pr_agent.algo.review_finding_state import (
     render_previous_findings,
     serialize_review_state,
 )
-from pr_agent.algo.run_details import command_failed
+from pr_agent.algo.run_details import command_failed, init_run_details
 from pr_agent.algo.token_budget import FallbackEligibleError
 from pr_agent.commands.pr_reviewer import PRReviewer
 from pr_agent.config_loader import get_settings
@@ -2120,3 +2120,166 @@ async def test_deletion_only_run_publishes_non_approving_no_source_outcome(monke
         partial_review_error=None, state_blocked=False,
     )
     assert allowed is False
+
+
+def _no_source_reviewer(monkeypatch, max_comment_chars=65000):
+    from types import SimpleNamespace as NS
+
+    _settings(monkeypatch)
+    settings = get_settings()
+    monkeypatch.setitem(settings.config, "is_auto_command", True)
+    monkeypatch.setitem(settings.pr_reviewer, "final_update_message", False)
+    previous = reconcile_review_findings(
+        None, [{"path": "gone.py", "body": "Deleted defect.", "line_start": 3, "line_end": 3}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    header = f"{PRReviewHeader.REGULAR.value} 🔍"
+    old = NS(
+        body=f"{header}\n\nold review\n\n{serialize_review_state(previous)}",
+        user=NS(login="agent"),
+    )
+    provider = _NoSourceProvider(comments=[old], supports_state=True, authored=True)
+    provider.last_commit_id = "head-2"
+    provider.max_comment_chars = max_comment_chars
+    reviewer = _reviewer_for_run(provider)
+    reviewer._review_deleted_files = ["gone.py"]
+    reviewer._review_state_block_reason = None
+    reviewer.prediction = None
+    return reviewer, provider, previous, old
+
+
+def test_codex_repro_no_source_state_overflow_keeps_previous_marker(monkeypatch):
+    reviewer, provider, previous, old = _no_source_reviewer(monkeypatch)
+    new_state = reconcile_review_findings(
+        previous, [], allow_resolution=False, deleted_files=["gone.py"], head_sha="head-2",
+    ).state
+    prev_marker = serialize_review_state(previous)
+    new_marker = serialize_review_state(new_state)
+    assert len(new_marker) > len(prev_marker) + 20
+    provider.max_comment_chars = 100000
+    overhead = 100000 - reviewer._review_comment_max_chars()
+    provider.max_comment_chars = len(prev_marker) + 5 + overhead  # new marker cannot fit, previous can
+    provider.publish_persistent_comment_full = MagicMock(return_value=object())
+
+    assert reviewer._publish_no_source_outcome() is True
+
+    provider.publish_persistent_comment_full.assert_called_once()
+    body = provider.publish_persistent_comment_full.call_args.args[0]
+    parsed = parse_review_state(body)
+    assert parsed.valid is True
+    assert parsed.state == previous  # previous marker preserved, state not advanced on overflow
+    assert old.body.endswith(prev_marker)
+
+
+def test_codex_repro_no_source_overflow_without_room_publishes_standalone(monkeypatch):
+    reviewer, provider, previous, old = _no_source_reviewer(monkeypatch)
+    prev_marker = serialize_review_state(previous)
+    provider.max_comment_chars = 100000
+    overhead = 100000 - reviewer._review_comment_max_chars()
+    provider.max_comment_chars = max(1, len(prev_marker) - 1) + overhead  # neither marker fits
+    provider.publish_persistent_comment_full = MagicMock(return_value=object())
+    provider.publish_comment = MagicMock(return_value=SimpleNamespace(id=1))
+
+    assert reviewer._publish_no_source_outcome() is True
+
+    provider.publish_persistent_comment_full.assert_not_called()
+    provider.publish_comment.assert_called_once()
+    body = provider.publish_comment.call_args.args[0]
+    assert "No reviewable source changes" in body
+    assert "Standalone PR Review" in body
+    assert PRReviewIdentity.REGULAR.value not in body
+    assert old.body.endswith(prev_marker)
+    assert provider.edited == []
+
+
+@pytest.mark.asyncio
+async def test_codex_repro_no_source_publication_failure_records_command_failure(monkeypatch):
+    reviewer, provider, previous, old = _no_source_reviewer(monkeypatch)
+    provider.publish_persistent_comment_full = MagicMock(return_value=None)
+
+    async def fake_prepare(model):
+        reviewer._review_deleted_files = ["gone.py"]
+        reviewer.remaining_files_list = []
+        reviewer.partial_files_list = []
+        reviewer._review_no_source_only = True
+        reviewer.prediction = None
+
+    async def fake_retry(prepare, model_type=None, git_provider=None):
+        await prepare("gpt-4o")
+
+    reviewer._prepare_prediction = AsyncMock(side_effect=fake_prepare)
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.retry_with_fallback_models", fake_retry)
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.extract_and_cache_pr_tickets", AsyncMock())
+    init_run_details()
+
+    await reviewer._run_review()
+
+    assert reviewer._review_done is False
+    assert command_failed() is True
+    assert provider.approved == []
+
+
+def test_codex_repro_chunked_cut_legacy_match_not_resolved(monkeypatch):
+    _settings(monkeypatch)
+    previous = reconcile_review_findings(
+        None, [{"path": "app.py", "body": "The lock is never released.", "line_start": 2, "line_end": 2}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    previous["findings"][0].pop("legacy_finding_id")  # pre-anchor state
+    legacy_id = previous["findings"][0]["finding_id"]
+    anchored = {
+        "relevant_file": "app.py", "issue_header": "Possible Issue",
+        "issue_content": "The lock is never released.", "start_line": 2, "end_line": 2,
+        "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+        "anchor_cause": "lock acquired without release",
+    }
+    others = [
+        {"relevant_file": "a.py", "issue_header": "Possible Issue", "issue_content": "other one",
+         "start_line": 1, "end_line": 1},
+        {"relevant_file": "b.py", "issue_header": "Possible Issue", "issue_content": "other two",
+         "start_line": 1, "end_line": 1},
+        {"relevant_file": "c.py", "issue_header": "Possible Issue", "issue_content": "other three",
+         "start_line": 1, "end_line": 1},
+    ]
+    reviewer = _reviewer_for_run(MagicMock())
+    reviewer.review_all_issues = [anchored, *others]  # 4th finding is cut by the merge limit of 3
+    published = [PRReviewer._review_finding_from_issue(item) for item in others]
+
+    kept, dropped = reviewer._chunked_findings_for_state(published, previous)
+    anchored_id = normalize_finding(PRReviewer._review_finding_from_issue(anchored))["finding_id"]
+
+    assert anchored_id in [normalize_finding(item)["finding_id"] for item in kept]
+    assert dropped is False
+    result = reconcile_review_findings(previous, kept, allow_resolution=True, head_sha="head-2")
+    records = {item["path"]: item for item in result.state["findings"]}
+    assert records["app.py"]["state"] == "ACTIVE"
+    assert records["app.py"]["finding_id"] == anchored_id
+    assert records["app.py"]["migrated_from"] == legacy_id
+    assert legacy_id not in result.resolved_ids
+
+
+def test_codex_repro_chunked_cut_legacy_location_match_not_resolved(monkeypatch):
+    _settings(monkeypatch)
+    previous = reconcile_review_findings(
+        None, [{"path": "app.py", "body": "The lock is never released.", "line_start": 2, "line_end": 2}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    previous["findings"][0].pop("legacy_finding_id")
+    legacy_id = previous["findings"][0]["finding_id"]
+    reworded = {
+        "relevant_file": "app.py", "issue_header": "Possible Issue",
+        "issue_content": "Reworded description of the lock defect.", "start_line": 2, "end_line": 2,
+        "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+        "anchor_cause": "lock acquired without release",
+    }
+    reviewer = _reviewer_for_run(MagicMock())
+    reviewer.review_all_issues = [reworded]  # cut from publication, still reported by a chunk
+    kept, _dropped = reviewer._chunked_findings_for_state([], previous)
+    reworded_id = normalize_finding(PRReviewer._review_finding_from_issue(reworded))["finding_id"]
+
+    assert reworded_id in [normalize_finding(item)["finding_id"] for item in kept]
+    result = reconcile_review_findings(previous, kept, allow_resolution=True, head_sha="head-2")
+    assert legacy_id not in result.resolved_ids
+    assert result.incomplete is True
+    assert reworded_id in result.ambiguous_ids
+    assert {item["state"] for item in result.state["findings"]} == {"ACTIVE"}

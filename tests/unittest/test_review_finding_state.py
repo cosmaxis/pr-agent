@@ -7,6 +7,7 @@ from pr_agent.algo.findings import Finding
 from pr_agent.algo.review_finding_state import (
     append_review_state,
     normalize_finding,
+    normalize_findings,
     parse_review_state,
     reconcile_review_findings,
     same_head_absence_evidence,
@@ -828,6 +829,7 @@ def test_resolved_finding_reported_again_on_the_same_head_keeps_history_and_mark
     assert result.state["last_run"]["complete"] is False
     assert result.state["last_run"]["kind"] == "partial"
     assert result.state["last_run"]["ambiguous_matches"] == [finding_id]
+    assert result.changed is True
 
 
 def test_resolved_finding_without_any_resolution_head_does_not_reopen():
@@ -1037,12 +1039,14 @@ def test_absence_evidence_checker():
     # No code or symbol evidence: only an anchor range past the end of the file counts.
     assert same_head_absence_evidence(record(), diff(head)) is None
     assert same_head_absence_evidence(record(line_start=20, line_end=21), diff(head)) == "anchor-range-missing"
-    # Patch-only file: quoted code present in the patch or absent from it.
+    # Patch-only or partial file content never yields absence evidence.
     patch = "+\n@@ -1,2 +1,3 @@\n+def save():\n+    lock.release()\n"
     assert same_head_absence_evidence(record(existing_code="    lock.release()"), diff("", patch)) is None
-    assert same_head_absence_evidence(
-        record(existing_code="    lock.acquire()"), diff("", patch)
-    ) == "quoted-code-absent"
+    assert same_head_absence_evidence(record(existing_code="    lock.acquire()"), diff("", patch)) is None
+    partial = FilePatchInfo(base_file="", head_file="def save():\n", patch="", filename="app.py",
+                            head_file_is_complete=False)
+    assert same_head_absence_evidence(record(existing_code="    lock.acquire()"), partial) is None
+    assert same_head_absence_evidence(record(anchor_symbol="load"), partial) is None
     # Missing or unreadable file content gives no evidence.
     assert same_head_absence_evidence(record(existing_code="x"), None) is None
     broken = FilePatchInfo(base_file="", head_file="def save():\n", patch="", filename="app.py",
@@ -1051,6 +1055,80 @@ def test_absence_evidence_checker():
     # Oversized symbols and quoted code are not compiled into the evidence check.
     assert same_head_absence_evidence(record(anchor_symbol="x" * 201), diff(head)) is None
     assert same_head_absence_evidence(record(existing_code="y" * 4001), diff(head)) is None
+
+
+def test_codex_repro_symbol_casing_present_is_not_absent():
+    from pr_agent.algo.types import FilePatchInfo
+
+    finding = normalize_finding({
+        "path": "app.py", "body": "The cache result is not checked.", "line_start": 1, "line_end": 2,
+        "anchor_symbol": "readCache", "anchor_rule": "unchecked-lookup", "anchor_cause": "cache lookup may be None",
+    })
+    assert finding["anchor_symbol"] == "readcache"
+    present = FilePatchInfo(base_file="", head_file="def readCache():\n    return 1\n", patch="",
+                            filename="app.py")
+    assert same_head_absence_evidence(finding, present) is None
+    absent = FilePatchInfo(base_file="", head_file="def load():\n    return 1\n", patch="", filename="app.py")
+    assert same_head_absence_evidence(finding, absent) == "anchor-symbol-absent"
+
+
+def test_codex_repro_incomplete_source_never_yields_absence_evidence():
+    from pr_agent.algo.types import FilePatchInfo
+
+    quoted = {"finding_id": "x", "state": "ACTIVE", "path": "app.py", "body": "b",
+              "line_start": 10, "line_end": 10, "existing_code": "def bug():"}
+    symbol = {"finding_id": "y", "state": "ACTIVE", "path": "app.py", "body": "b",
+              "line_start": 10, "line_end": 10, "anchor_symbol": "bug"}
+    patch_only = FilePatchInfo(base_file="", head_file="", patch="@@ -100 +100 @@\n-old\n+new\n", filename="app.py")
+    partial = FilePatchInfo(base_file="", head_file="def other():\n    pass\n",
+                            patch="@@ -100 +100 @@\n-old\n+new\n", filename="app.py",
+                            head_file_is_complete=False)
+    for record, diff_file in ((quoted, patch_only), (quoted, partial), (symbol, patch_only), (symbol, partial)):
+        assert same_head_absence_evidence(record, diff_file) is None
+
+
+def _colliding_findings():
+    return [
+        {"path": "app.py", "body": "first class lookup unchecked", "line_start": 10, "line_end": 10,
+         "anchor_symbol": "__init__", "anchor_rule": "unchecked", "anchor_cause": "lookup may be None"},
+        {"path": "app.py", "body": "second class lookup unchecked", "line_start": 60, "line_end": 60,
+         "anchor_symbol": "__init__", "anchor_rule": "unchecked", "anchor_cause": "lookup may be None"},
+    ]
+
+
+def test_codex_repro_anchor_tuple_collision_keeps_both_findings():
+    first, second = _colliding_findings()
+    base_id = normalize_finding(first)["finding_id"]
+    assert base_id == normalize_finding(second)["finding_id"]
+
+    normalized = normalize_findings([first, second])
+    assert len(normalized) == 2
+    id_by_line = {item["line_start"]: item["finding_id"] for item in normalized}
+    assert len(set(id_by_line.values())) == 2
+    assert base_id not in id_by_line.values()
+    assert all(item["anchor_base_id"] == base_id for item in normalized)
+
+    run1 = reconcile_review_findings(None, [first, second], allow_resolution=False, head_sha="head-1")
+    assert len(run1.state["findings"]) == 2
+    assert {item["state"] for item in run1.state["findings"]} == {"ACTIVE"}
+    assert parse_review_state(f"review\n{serialize_review_state(run1.state)}").valid is True
+
+    reworded = [dict(first, body="reworded first"), dict(second, body="reworded second")]
+    run2 = reconcile_review_findings(run1.state, reworded, allow_resolution=True, head_sha="head-2")
+    assert {item["finding_id"] for item in run2.state["findings"]} == set(id_by_line.values())
+    assert run2.resolved_ids == ()
+    assert {item["state"] for item in run2.state["findings"]} == {"ACTIVE"}
+
+    # Only the second location is reported on a new head: it keeps its identity through the
+    # shared anchor tuple plus its location, while the first is resolved as absent.
+    run3 = reconcile_review_findings(
+        run2.state, [dict(second, body="reworded second again")], allow_resolution=True, head_sha="head-3",
+    )
+    by_line = {item["line_start"]: item for item in run3.state["findings"]}
+    assert by_line[60]["state"] == "ACTIVE"
+    assert by_line[60]["finding_id"] == id_by_line[60]
+    assert by_line[10]["state"] == "RESOLVED"
+    assert run3.resolved_ids == (id_by_line[10],)
 
 
 def test_deleted_file_resolves_active_finding_on_recorded_deletion_evidence():
@@ -1155,3 +1233,55 @@ def test_verified_same_head_rejects_unknown_evidence_labels():
         same_head_evidence={ids["app.py"]: "quoted-code-absent", ids["b.py"]: "anchor-range-missing"},
     )
     assert len(accepted.resolved_ids) == 2
+
+
+def test_codex_repro_changed_anchors_identical_prose_keeps_identity_consistent():
+    def finding(body="The lock is never released.", rule="unreleased-lock"):
+        return {"body": body, "path": "app.py", "line_start": 10, "line_end": 10,
+                "anchor_symbol": "_save", "anchor_rule": rule,
+                "anchor_cause": "lock acquired without release"}
+
+    state1 = reconcile_review_findings(
+        None, [finding()], allow_resolution=False, head_sha="head-1",
+    ).state
+    old_id = state1["findings"][0]["finding_id"]
+    drifted = finding(rule="lock-not-released")
+    drifted_id = normalize_finding(drifted)["finding_id"]
+    assert drifted_id != old_id
+
+    state2 = reconcile_review_findings(
+        state1, [drifted], allow_resolution=False, head_sha="head-1",
+    ).state
+    records2 = {record["finding_id"]: record for record in state2["findings"]}
+    assert set(records2) == {old_id, drifted_id}
+    for record in state2["findings"]:
+        assert normalize_finding(record)["finding_id"] == record["finding_id"]
+    assert parse_review_state(f"review\n{serialize_review_state(state2)}").valid is True
+
+    reworded = finding(body="Lock is never released on the error path.", rule="lock-not-released")
+    state3 = reconcile_review_findings(
+        state2, [reworded], allow_resolution=False, head_sha="head-1",
+    ).state
+    drifted_records = [record for record in state3["findings"] if record["finding_id"] == drifted_id]
+    assert len(drifted_records) == 1
+    assert drifted_records[0]["body"] == "Lock is never released on the error path."
+    assert all(normalize_finding(record)["finding_id"] == record["finding_id"] for record in state3["findings"])
+
+    state4 = reconcile_review_findings(
+        state2, [reworded], allow_resolution=True, head_sha="head-2",
+    ).state
+    records4 = {record["finding_id"]: record for record in state4["findings"]}
+    assert records4[drifted_id]["state"] == "ACTIVE"
+    assert records4[old_id]["state"] == "RESOLVED"
+    assert [record["finding_id"] for record in state4["findings"] if record["state"] == "ACTIVE"] == [drifted_id]
+
+
+def test_state_validation_rejects_anchor_id_mismatch():
+    state = reconcile_review_findings(
+        None, [_anchored()], allow_resolution=False, head_sha="head-1",
+    ).state
+    bad = json.loads(json.dumps(state))
+    bad["findings"][0]["anchor_rule"] = "other-rule"
+    parsed = parse_review_state(f"<!-- pr-agent-review-state:v1\n{json.dumps(bad)}\n-->")
+    assert parsed.present is True
+    assert parsed.valid is False

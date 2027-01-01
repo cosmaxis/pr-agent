@@ -156,13 +156,36 @@ def normalize_finding(finding: Finding | Mapping[str, Any]) -> dict[str, Any] | 
     return normalized
 
 
+def _location_anchor_fingerprint(base_id: str, finding: Mapping[str, Any]) -> str:
+    start = finding.get("line_start")
+    end = finding.get("line_end")
+    key = f"{base_id}|{start if start is not None else ''}|{end if end is not None else ''}"
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
 def normalize_findings(findings: Iterable[Finding | Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Normalize and de-duplicate current structured findings deterministically."""
-    by_id: dict[str, dict[str, Any]] = {}
+    """Normalize and de-duplicate current structured findings deterministically.
+
+    Two distinct findings can share one anchor tuple (same path, symbol, rule and cause) at
+    different lines. Giving both the same finding_id would silently drop the second, so a
+    colliding group is keyed by the anchor plus the quoted line range (``anchor_base_id``
+    keeps the shared tuple), and only truly identical duplicates collapse.
+    """
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for finding in findings or []:
         normalized = normalize_finding(finding)
         if normalized is not None:
-            by_id.setdefault(normalized["finding_id"], normalized)
+            grouped.setdefault(normalized["finding_id"], []).append(normalized)
+    by_id: dict[str, dict[str, Any]] = {}
+    for base_id, group in grouped.items():
+        if len(group) == 1:
+            by_id[base_id] = group[0]
+            continue
+        for item in group:
+            item["anchor_base_id"] = base_id
+            item["finding_id"] = _location_anchor_fingerprint(base_id, item)
+        for item in group:
+            by_id.setdefault(item["finding_id"], item)
     return [by_id[finding_id] for finding_id in sorted(by_id)]
 
 
@@ -189,8 +212,18 @@ def _is_valid_state(state: Any) -> bool:
         for key in ("path", "body"):
             if not isinstance(finding.get(key), str) or not finding[key]:
                 return False
-        for key in ("legacy_finding_id", *ANCHOR_FIELDS, "existing_code", "resolution_evidence"):
+        for key in ("legacy_finding_id", "anchor_base_id", *ANCHOR_FIELDS, "existing_code",
+                    "resolution_evidence"):
             if key in finding and (not isinstance(finding[key], str) or not finding[key]):
+                return False
+        anchors = _record_anchor_values(finding)
+        if anchors:
+            anchor_id = _anchor_fingerprint(str(finding["path"]), anchors)
+            base_id = finding.get("anchor_base_id")
+            if base_id is not None:
+                if base_id != anchor_id or finding_id != _location_anchor_fingerprint(base_id, finding):
+                    return False
+            elif finding_id != anchor_id:
                 return False
     return True
 
@@ -322,8 +355,12 @@ def _match_current_to_previous(
     """
     previous_by_id = {finding["finding_id"]: finding for finding in previous_findings}
     legacy_previous = [finding for finding in previous_findings if not _record_anchor_values(finding)]
+    # The prose fingerprint is a fallback for reading pre-anchor state only. An anchored record
+    # is matched by its anchor identity (or its anchor tuple plus location), never by prose:
+    # otherwise changed anchors with identical prose would leave finding_id out of sync with
+    # the stored anchor fields.
     previous_by_legacy: dict[str, list[dict[str, Any]]] = {}
-    for finding in previous_findings:
+    for finding in legacy_previous:
         previous_by_legacy.setdefault(_previous_legacy_id(finding), []).append(finding)
 
     matches: dict[str, dict[str, Any]] = {}
@@ -343,6 +380,15 @@ def _match_current_to_previous(
                     continue
                 if _near_line_ranges(_finding_range(previous), _finding_range(finding)):
                     candidates.setdefault(previous["finding_id"], "location")
+            current_base_id = finding.get("anchor_base_id") or finding_id
+            for previous in previous_findings:
+                if previous["finding_id"] in candidates or not _finding_has_anchor(previous):
+                    continue
+                previous_base_id = previous.get("anchor_base_id") or previous["finding_id"]
+                if previous_base_id != current_base_id:
+                    continue
+                if _near_line_ranges(_finding_range(previous), _finding_range(finding)):
+                    candidates.setdefault(previous["finding_id"], "anchor")
         if not candidates:
             continue
         if len(candidates) > 1:
@@ -370,6 +416,28 @@ def _match_current_to_previous(
     return matches, match_kind, ambiguous, migrated
 
 
+def history_matching_ids(
+    previous_findings: Iterable[Mapping[str, Any]],
+    candidates: Iterable[Mapping[str, Any]],
+) -> set[str]:
+    """Current finding ids among ``candidates`` that match stored history by any identity rule.
+
+    Uses the same matcher as reconciliation, so a cut candidate matching a stored record by
+    anchor, legacy fingerprint or nearby location is a known finding, not an absent one.
+    Ambiguous candidates are included too, so reconciliation can report them instead of
+    resolving the stored record. Inputs are expected to be normalized findings.
+    """
+    previous = [finding for finding in previous_findings
+                if isinstance(finding, Mapping) and isinstance(finding.get("finding_id"), str)]
+    current = [finding for finding in candidates
+               if isinstance(finding, Mapping) and isinstance(finding.get("finding_id"), str)
+               and isinstance(finding.get("legacy_finding_id"), str) and isinstance(finding.get("path"), str)]
+    if not previous or not current:
+        return set()
+    matches, _match_kind, ambiguous, _migrated = _match_current_to_previous(previous, current)
+    return set(matches) | set(ambiguous)
+
+
 def same_head_absence_evidence(record: Mapping[str, Any], diff_file: Any) -> str | None:
     """Return deterministic evidence that an ACTIVE finding's trigger is absent at the current head.
 
@@ -382,8 +450,11 @@ def same_head_absence_evidence(record: Mapping[str, Any], diff_file: Any) -> str
     if diff_file is None or getattr(diff_file, "content_fetch_failed", False):
         return None
     head = getattr(diff_file, "head_file", "") or ""
-    head_complete = bool(head) and getattr(diff_file, "head_file_is_complete", True)
-    patch = getattr(diff_file, "patch", "") or ""
+    head_complete = bool(head) and getattr(diff_file, "head_file_is_complete", True) is not False
+    if not head_complete:
+        # Partial content, empty head_file or patch hunks cannot establish absence from the
+        # whole file; only complete head content is positive evidence.
+        return None
     existing_code = record.get("existing_code")
     start, end = _finding_range(record)
     if (
@@ -392,33 +463,22 @@ def same_head_absence_evidence(record: Mapping[str, Any], diff_file: Any) -> str
         and len(existing_code) <= MAX_EXISTING_CODE_CHARS
     ):
         quoted = [line.rstrip(" \t") for line in existing_code.replace("\r\n", "\n").strip("\n").split("\n")]
-        if head_complete:
-            file_lines = head.replace("\r\n", "\n").split("\n")
-            if start is not None and end is not None and 1 <= start <= end <= len(file_lines):
-                anchored = [line.rstrip(" \t") for line in file_lines[start - 1:end]]
-                if anchored == quoted:
-                    return None
-            if _contains_code_block(head, quoted):
+        file_lines = head.replace("\r\n", "\n").split("\n")
+        if start is not None and end is not None and 1 <= start <= end <= len(file_lines):
+            anchored = [line.rstrip(" \t") for line in file_lines[start - 1:end]]
+            if anchored == quoted:
                 return None
-            return "quoted-code-absent"
-        if patch:
-            patch_code = "\n".join(
-                line[1:] if line[:1] in "+- " else line
-                for line in patch.replace("\r\n", "\n").split("\n")
-            )
-            if _contains_code_block(patch_code, quoted) or (head and _contains_code_block(head, quoted)):
-                return None
-            return "quoted-code-absent"
-        return None
+        if _contains_code_block(head, quoted):
+            return None
+        return "quoted-code-absent"
     symbol = record.get("anchor_symbol")
     if isinstance(symbol, str) and symbol.strip() and len(symbol.strip()) <= MAX_ANCHOR_SYMBOL_CHARS:
-        haystack = head if head_complete else "\n".join(part for part in (head, patch) if part)
-        if not haystack:
-            return None
-        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol.strip())}(?![A-Za-z0-9_])", haystack):
+        # Stored anchor symbols are normalized to lowercase; match the source case-insensitively
+        # so a present camelCase symbol is never reported absent.
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol.strip())}(?![A-Za-z0-9_])", head, re.IGNORECASE):
             return None
         return "anchor-symbol-absent"
-    if head_complete and start is not None:
+    if start is not None:
         line_count = 0 if not head.strip("\n") else len(head.replace("\r\n", "\n").rstrip("\n").split("\n"))
         if start > line_count:
             return "anchor-range-missing"
@@ -537,9 +597,15 @@ def reconcile_review_findings(
                 ambiguous_ids.add(previous["finding_id"])
                 reconciled[previous["finding_id"]] = record
                 continue
-            keep_previous_identity = match_kind[finding_id] == "legacy" and finding_id not in migrated
+            keep_previous_identity = (
+                (match_kind[finding_id] == "legacy" and finding_id not in migrated)
+                or match_kind[finding_id] == "anchor"
+            )
             if keep_previous_identity:
-                record.update({key: value for key, value in current_finding.items() if key != "finding_id"})
+                record.update({
+                    key: value for key, value in current_finding.items()
+                    if key not in ("finding_id", "anchor_base_id")
+                })
             else:
                 record.update(current_finding)
                 if previous["finding_id"] != finding_id:
@@ -618,6 +684,8 @@ def reconcile_review_findings(
         "last_run": last_run,
     }
     if previous_state is not None and state["findings"] != previous_state.get("findings", []):
+        changed = True
+    if previous_state is not None and state["last_run"] != previous_last_run:
         changed = True
     return ReconciliationResult(
         state=state,

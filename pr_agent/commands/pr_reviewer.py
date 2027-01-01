@@ -73,6 +73,7 @@ from pr_agent.algo.prompt_fragments import render_diff_hunk_format
 from pr_agent.algo.repo_context import build_repo_context
 from pr_agent.algo.review_finding_state import (
     append_review_state,
+    history_matching_ids,
     normalize_findings,
     parse_review_state,
     reconcile_review_findings,
@@ -978,6 +979,13 @@ class PRReviewer:
                     else:
                         review_completed = self._publish_no_source_outcome()
                         self._review_done = review_completed
+                        if not review_completed:
+                            # Publication failed: record the command failure in finally and
+                            # publish the failure notice instead of reporting success.
+                            review_failed = True
+                            review_error = RuntimeError(
+                                "No-source review outcome could not be published"
+                            )
                 return None
 
             pr_review = await self._run_prepare_pr_review()
@@ -1205,21 +1213,25 @@ class PRReviewer:
         review. Instead of returning silently, publish a no-source review comment that gives
         no approval and computes no merge verdict. Deleted files are recorded as metadata in
         the finding state, and ACTIVE findings whose whole file is deleted resolve on that
-        recorded evidence.
+        recorded evidence. When the new state marker does not fit the provider comment limit,
+        the previous marker is kept if it fits, and otherwise a standalone non-authoritative
+        notice is published so the canonical review comment (and its state marker) is never
+        replaced with markerless text.
         """
         deleted = list(dict.fromkeys(getattr(self, "_review_deleted_files", []) or []))
         incomplete_files = list(dict.fromkeys([*self.remaining_files_list, *self.partial_files_list]))
+        previous_state = None
         state_result = None
         if self._review_finding_state_enabled():
             parsed = self._load_review_finding_state()
             if parsed is not None and parsed.valid:
+                previous_state = parsed.state
                 candidate = reconcile_review_findings(
                     parsed.state, [], allow_resolution=False, excluded_files=incomplete_files,
                     deleted_files=deleted, head_sha=self._review_head_sha(), run_id=self._review_run_id(),
                 )
                 if parsed.state is not None or candidate.changed:
                     state_result = candidate
-                    self._review_state_result = candidate
         lines = [format_pr_review_header(), ""]
         if deleted:
             lines.append(
@@ -1238,15 +1250,28 @@ class PRReviewer:
                 "**No reviewable source changes.** No changed file was available for review, so no "
                 "findings or merge verdict were produced and this is not an approval."
             )
-        markdown_text = "\n".join(lines)
+        base_text = "\n".join(lines)
+        markdown_text = base_text
+        keep_canonical = False
         if state_result is not None:
             try:
-                markdown_text = self._append_review_state_with_footer(markdown_text, state_result.state)
+                markdown_text = self._append_review_state_with_footer(base_text, state_result.state)
+                self._review_state_result = state_result
+                keep_canonical = True
             except ValueError as error:
                 self._review_state_result = None
                 get_logger().warning(
                     f"No-source review state did not fit the provider comment limit: {error}"
                 )
+                if previous_state is not None:
+                    try:
+                        markdown_text = self._append_review_state_with_footer(base_text, previous_state)
+                        keep_canonical = True
+                    except ValueError as previous_error:
+                        get_logger().warning(
+                            f"Previous no-source review state also did not fit the provider comment "
+                            f"limit; leaving the canonical review untouched: {previous_error}"
+                        )
         if not get_settings().config.publish_output:
             return True
         self._review_output_touched = True
@@ -1255,7 +1280,7 @@ class PRReviewer:
             if (
                 get_settings().pr_reviewer.persistent_comment
                 and not self.incremental.is_incremental
-                and state_result is not None
+                and keep_canonical
                 and self._review_finding_state_in_play()
             ):
                 result = self.git_provider.publish_persistent_comment_full(
@@ -1274,15 +1299,21 @@ class PRReviewer:
                     self._review_published = True
                     self._review_output_touched = True
                 return published
-            if self.git_provider.supports_review_comment_identity() is True:
-                markdown_text = add_pr_review_identity(
-                    markdown_text, PRReviewIdentity.REGULAR.value, self.git_provider
-                )
-            publish_notice = getattr(self.git_provider, "publish_review_notice", None)
-            if callable(publish_notice):
-                publish_notice(markdown_text)
-            else:
-                self.git_provider.publish_comment(markdown_text, **review_thread_kwargs)
+            if keep_canonical or state_result is None:
+                if self.git_provider.supports_review_comment_identity() is True:
+                    markdown_text = add_pr_review_identity(
+                        markdown_text, PRReviewIdentity.REGULAR.value, self.git_provider
+                    )
+                publish_notice = getattr(self.git_provider, "publish_review_notice", None)
+                if callable(publish_notice):
+                    publish_notice(markdown_text)
+                else:
+                    self.git_provider.publish_comment(markdown_text, **review_thread_kwargs)
+                self._review_published = True
+                return True
+            # Never replace the canonical review comment with markerless text: publish a
+            # standalone non-authoritative notice instead and leave its state marker untouched.
+            self.git_provider.publish_comment(self._as_non_authoritative_review(base_text))
             self._review_published = True
             return True
         except Exception as publish_error:
@@ -1747,13 +1778,24 @@ class PRReviewer:
 
         The merge cuts the findings to `num_max_findings`, but a cut finding is a known one, so
         it is matched against the state: an active one stays active and a resolved one reopens.
-        A new cut finding stays out until a later review publishes it, because the state reaches
-        the next review as already reported. Also returns whether an issue could not be tracked.
+        A cut finding that matches stored history through the anchor, the legacy fingerprint or
+        a nearby location is a known finding too, so it is kept even when its new anchor id
+        differs from the stored one. A new cut finding stays out until a later review publishes
+        it, because the state reaches the next review as already reported. Also returns whether
+        an issue could not be tracked.
         """
         all_findings = self._review_findings_from_data({"review": {"key_issues_to_review": self.review_all_issues}})
+        normalized_all = normalize_findings(all_findings)
+        previous_findings = [
+            finding for finding in (previous_state or {}).get("findings", [])
+            if isinstance(finding, dict) and isinstance(finding.get("finding_id"), str)
+        ]
         wanted = {finding["finding_id"] for finding in normalize_findings(published)}
-        wanted.update(finding["finding_id"] for finding in (previous_state or {}).get("findings", []))
-        findings = [finding for finding in normalize_findings(all_findings) if finding["finding_id"] in wanted]
+        wanted.update(finding["finding_id"] for finding in previous_findings)
+        cut_candidates = [finding for finding in normalized_all if finding["finding_id"] not in wanted]
+        if cut_candidates and previous_findings:
+            wanted.update(history_matching_ids(previous_findings, cut_candidates))
+        findings = [finding for finding in normalized_all if finding["finding_id"] in wanted]
         return findings, len(all_findings) < len(self.review_all_issues)
 
     def _should_publish_review_no_suggestions(self, pr_review: str) -> bool:
