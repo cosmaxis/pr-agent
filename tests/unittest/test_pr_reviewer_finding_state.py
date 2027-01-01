@@ -1749,7 +1749,6 @@ def test_reviewer_vars_and_prompt_carry_no_stored_finding_prose(monkeypatch):
     for half in ("system", "user"):
         rendered = environment.from_string(getattr(settings.pr_review_prompt, half)).render(variables)
         assert "The lock is never released." not in rendered
-    assert settings.pr_reviewer.get("max_previous_findings_chars", 8000) is not None
 
 
 def test_render_previous_findings_skips_an_entry_larger_than_the_budget():

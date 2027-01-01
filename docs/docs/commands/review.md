@@ -140,12 +140,12 @@ for the authoritative default values.
   </tr>
   <tr>
     <td><b>max_previous_findings_chars</b></td>
-        <td>Legacy character budget for stored findings rendered by auxiliary views (requires <code>persistent_finding_state</code>). Earlier findings, including resolved and dismissed ones, are no longer sent to the review model, so this no longer changes the review prompt. Set to 0 to disable the block. Default is 8000.
+        <td>Removed in this release: findings stored by earlier reviews are never sent to the review model, so there is no prompt budget to configure.
       On Azure DevOps, verified PR-Agent inline key issues with <code>wontFix</code> or <code>byDesign</code>
-      are also passed as dismissed when the status differs from <code>azure_devops.default_comment_status</code>.
-      A matching default stays an ordinary prior finding. This infers a human decision; Azure does not identify
+      are still inferred as dismissed when the status differs from <code>azure_devops.default_comment_status</code>;
+      they are never sent to the review model. This infers a human decision; Azure does not identify
       the status-changing actor here, and the current default may differ from the default used at creation.
-      Dismissed findings are never sent to the review model. PR-Agent resolves its posting identity through Azure DevOps. Set
+      PR-Agent resolves its posting identity through Azure DevOps. Set
       <code>azure_devops_server.agent_identity</code> to override it or when automatic lookup is unavailable.
     </td>
   </tr>

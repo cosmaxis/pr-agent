@@ -206,7 +206,6 @@ def scoped_ticket_settings():
     settings = copy.deepcopy(base)
     settings.set("related_tickets", [])
     settings.set("pr_reviewer.require_ticket_analysis_review", True)
-    settings.set("pr_reviewer.max_previous_findings_chars", 0)
     settings.set("config.repo_context_files", [])
     settings.set("config.publish_output", False)
     settings.set("config.propagate_command_errors", True)

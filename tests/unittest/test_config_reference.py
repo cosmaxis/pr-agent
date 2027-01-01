@@ -33,7 +33,6 @@ LONG_DESCRIPTION_ALLOWLIST = {
     ("config", "branch_issue_regex"),
     ("config", "description_issue_regex"),
     ("pr_reviewer", "require_merge_recommendation"),
-    ("pr_reviewer", "max_previous_findings_chars"),
     ("pr_reviewer", "inline_key_issues"),
     ("pr_reviewer", "enable_large_pr_chunking"),
     ("github", "agent_login"),
@@ -75,7 +74,7 @@ def _documented_keys(text: str) -> Counter:
 
 def test_config_reference_covers_every_active_key():
     keys = _toml_keys(CONFIG_TOML.read_text(encoding="utf-8"))
-    assert sum(keys.values()) == 308
+    assert sum(keys.values()) == 307
 
     assert {
         "model",

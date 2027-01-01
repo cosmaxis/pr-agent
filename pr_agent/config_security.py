@@ -273,7 +273,7 @@ PER_DIRECTORY_HOST_ONLY_KEYS_BY_SECTION = {
         "enable_large_pr_chunking", "max_number_of_calls", "per_commit_review", "max_commits_per_review",
         "inline_key_issues", "enable_review_labels_security",
         "enable_review_labels_effort", "require_estimate_effort_to_review",
-        "require_security_review", "require_ticket_analysis_review", "max_previous_findings_chars",
+        "require_security_review", "require_ticket_analysis_review",
         "max_changed_lines", "sensitive_paths",
         "approvable_sensitive_paths", "trusted_author_emails", "trusted_author_logins",
     }),

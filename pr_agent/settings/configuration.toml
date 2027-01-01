@@ -210,10 +210,6 @@ max_commits_per_review=0 # Optional cap on the commits per_commit_review reviews
 # Visible base heading for full and incremental review comments. Identity is tracked separately.
 review_heading = "PR Reviewer Guide"
 persistent_finding_state=true # Persist review finding state across complete runs; the model reviews the current diff independently and matches locally.
-# Legacy character budget for stored findings rendered by auxiliary views (needs persistent_finding_state). Earlier
-# findings, including resolved and dismissed ones, are no longer sent to the review model, so this no longer changes
-# the review prompt; 0 disables the block.
-max_previous_findings_chars = 8000
 # Show a 'Since the last review' section at the top of the review: addressed, reappeared, still-open and new findings (needs persistent_finding_state).
 show_previous_findings_summary = true
 
