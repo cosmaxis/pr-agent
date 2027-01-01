@@ -62,8 +62,8 @@ Azure DevOps also supplies verified PR-Agent inline key issues as dismissed when
 or `byDesign` and differs from `azure_devops.default_comment_status`. Matching defaults, `fixed`, `closed`,
 active, and pending threads do not count as dismissals. PR-Agent resolves its posting identity through Azure DevOps;
 `azure_devops_server.agent_identity` can override it. This infers a human decision from the current configuration;
-it cannot verify the status-changing actor or historical defaults. Dismissed findings share the existing
-`max_previous_findings_chars` budget and may be reported again if the code makes them worse."""
+it cannot verify the status-changing actor or historical defaults. Dismissed findings share the legacy
+`max_previous_findings_chars` auxiliary budget and are never sent to the review model."""
 
 NOTES_AFTER_KEY = {
     "pr_reviewer": {
