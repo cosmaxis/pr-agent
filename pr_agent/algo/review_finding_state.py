@@ -354,6 +354,68 @@ def _match_current_to_previous(
     return matches, match_kind, ambiguous, migrated
 
 
+def same_head_absence_evidence(record: Mapping[str, Any], diff_file: Any) -> str | None:
+    """Return deterministic evidence that an ACTIVE finding's trigger is absent at the current head.
+
+    Used only by the verified same-head path. Evidence is positive, never the model's
+    omission: the quoted defective code (`existing_code`) no longer appears at the anchor or
+    in the file, or the anchor symbol no longer exists in the file, or the cited anchor line
+    is beyond the current file. When the quoted code or symbol is still present there is no
+    evidence (None) and the finding stays ACTIVE.
+    """
+    if diff_file is None or getattr(diff_file, "content_fetch_failed", False):
+        return None
+    head = getattr(diff_file, "head_file", "") or ""
+    head_complete = bool(head) and getattr(diff_file, "head_file_is_complete", True)
+    patch = getattr(diff_file, "patch", "") or ""
+    existing_code = record.get("existing_code")
+    start, end = _finding_range(record)
+    if isinstance(existing_code, str) and existing_code.strip():
+        quoted = [line.rstrip(" \t") for line in existing_code.replace("\r\n", "\n").strip("\n").split("\n")]
+        if head_complete:
+            file_lines = head.replace("\r\n", "\n").split("\n")
+            if start is not None and end is not None and 1 <= start <= end <= len(file_lines):
+                anchored = [line.rstrip(" \t") for line in file_lines[start - 1:end]]
+                if anchored == quoted:
+                    return None
+            if _contains_code_block(head, quoted):
+                return None
+            return "quoted-code-absent"
+        if patch:
+            patch_code = "\n".join(
+                line[1:] if line[:1] in "+- " else line
+                for line in patch.replace("\r\n", "\n").split("\n")
+            )
+            if _contains_code_block(patch_code, quoted) or (head and _contains_code_block(head, quoted)):
+                return None
+            return "quoted-code-absent"
+        return None
+    symbol = record.get("anchor_symbol")
+    if isinstance(symbol, str) and symbol.strip():
+        haystack = head if head_complete else "\n".join(part for part in (head, patch) if part)
+        if not haystack:
+            return None
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol.strip())}(?![A-Za-z0-9_])", haystack):
+            return None
+        return "anchor-symbol-absent"
+    if head_complete and start is not None:
+        line_count = 0 if not head.strip("\n") else len(head.replace("\r\n", "\n").rstrip("\n").split("\n"))
+        if start > line_count:
+            return "anchor-range-missing"
+    return None
+
+
+def _contains_code_block(haystack: str, block: list[str]) -> bool:
+    if not block:
+        return False
+    lines = haystack.replace("\r\n", "\n").split("\n")
+    width = len(block)
+    for index in range(len(lines) - width + 1):
+        if all(lines[index + offset].rstrip(" \t") == block[offset] for offset in range(width)):
+            return True
+    return False
+
+
 def _has_reopen_evidence(previous: Mapping[str, Any], head_sha: object, previous_head_sha: object) -> bool:
     """Reopen only when the reviewed head is known and differs from where it was resolved.
 
@@ -382,6 +444,8 @@ def reconcile_review_findings(
     run_id: str = "",
     timestamp: str | None = None,
     max_resolved_findings: int = DEFAULT_MAX_RESOLVED_FINDINGS,
+    verified_same_head: bool = False,
+    same_head_evidence: Mapping[str, str] | None = None,
 ) -> ReconciliationResult:
     """Reconcile current structured findings against the previous state.
 
@@ -401,14 +465,16 @@ def reconcile_review_findings(
         if isinstance(previous_last_run, Mapping)
         else ""
     )
-    resolution_allowed = (
-        allow_resolution
-        and isinstance(previous_head_sha, str)
+    heads_known = (
+        isinstance(previous_head_sha, str)
         and bool(previous_head_sha.strip())
         and isinstance(head_sha, str)
         and bool(head_sha.strip())
-        and previous_head_sha != head_sha
     )
+    different_head = heads_known and previous_head_sha != head_sha
+    same_head = heads_known and previous_head_sha == head_sha
+    resolution_allowed = allow_resolution and different_head
+    evidence_map = same_head_evidence if isinstance(same_head_evidence, Mapping) else {}
     previous_by_id = {finding["finding_id"]: finding for finding in previous_findings}
     current_by_id = {finding["finding_id"]: finding for finding in current}
     matches, match_kind, ambiguous_current, migrated = _match_current_to_previous(previous_findings, current)
@@ -465,21 +531,41 @@ def reconcile_review_findings(
 
     incomplete = bool(ambiguous_ids)
     resolved_allowed = resolution_allowed and not incomplete
+    unverified_ids: list[str] = []
     for finding_id, previous in previous_by_id.items():
         if finding_id in handled_previous_ids or finding_id in reconciled:
             continue
         record = copy.deepcopy(previous)
-        if record.get("state") == "ACTIVE" and resolved_allowed:
-            record["state"] = "RESOLVED"
-            record["resolved_at"] = now
-            if head_sha:
-                record["resolved_head_sha"] = head_sha
-            if run_id:
-                record["resolution_run_id"] = run_id
-            resolved_ids.append(finding_id)
-            changed = True
+        if record.get("state") == "ACTIVE":
+            evidence = None
+            should_resolve = resolved_allowed
+            if (
+                not should_resolve
+                and verified_same_head
+                and allow_resolution
+                and same_head
+                and not incomplete
+            ):
+                candidate = evidence_map.get(finding_id)
+                if isinstance(candidate, str) and candidate.strip():
+                    evidence = candidate.strip()
+                    should_resolve = True
+                else:
+                    unverified_ids.append(finding_id)
+            if should_resolve:
+                record["state"] = "RESOLVED"
+                record["resolved_at"] = now
+                if head_sha:
+                    record["resolved_head_sha"] = head_sha
+                if run_id:
+                    record["resolution_run_id"] = run_id
+                if evidence:
+                    record["resolution_evidence"] = evidence
+                resolved_ids.append(finding_id)
+                changed = True
         reconciled[finding_id] = record
 
+    incomplete = bool(ambiguous_ids) or bool(unverified_ids)
     excluded = sorted({str(path) for path in (excluded_files or []) if path})
     complete = bool(allow_resolution) and not incomplete
     last_run = {
@@ -491,6 +577,8 @@ def reconcile_review_findings(
     }
     if ambiguous_ids:
         last_run["ambiguous_matches"] = sorted(ambiguous_ids)
+    if unverified_ids:
+        last_run["same_head_unverified"] = sorted(unverified_ids)
     state = {
         "schema_version": STATE_SCHEMA_VERSION,
         "findings": _retained_findings(reconciled.values(), max_resolved_findings),
@@ -505,6 +593,7 @@ def reconcile_review_findings(
         reopened_ids=tuple(sorted(reopened_ids)),
         ambiguous_ids=tuple(sorted(ambiguous_ids)),
         migrated_ids=tuple(sorted(migrated)),
+        unverified_ids=tuple(sorted(unverified_ids)),
         incomplete=incomplete,
     )
 

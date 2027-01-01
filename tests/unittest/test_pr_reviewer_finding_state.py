@@ -1887,3 +1887,124 @@ def test_anchor_fields_flow_from_review_issue_into_state_identity():
             == normalized["finding_id"])
     assert (normalize_finding(PRReviewer._review_finding_from_issue(dict(issue, anchor_rule="other-rule")))["finding_id"]
             != normalized["finding_id"])
+
+
+def _same_head_evidence_provider():
+    from types import SimpleNamespace as NS
+
+    from pr_agent.algo.types import FilePatchInfo
+
+    findings = [
+        {"path": "app.py", "body": "The lock is never released.", "line_start": 2, "line_end": 2,
+         "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+         "anchor_cause": "lock never released", "existing_code": "    lock.release()"},
+        {"path": "b.py", "body": "The token is logged.", "line_start": 2, "line_end": 2,
+         "anchor_symbol": "_log", "anchor_rule": "logged-secret",
+         "anchor_cause": "token written to log", "existing_code": "    token = load()"},
+    ]
+    state = reconcile_review_findings(
+        None, findings, allow_resolution=False, head_sha="head-1", timestamp="2026-01-01T00:00:00Z",
+    ).state
+    header = f"{PRReviewHeader.REGULAR.value} 🔍"
+    provider = MagicMock()
+    provider.last_commit_id = "head-1"
+    provider.get_issue_comments.return_value = [
+        NS(body=f"{header}\n\nold review\n\n{serialize_review_state(state)}")
+    ]
+    provider.get_diff_files.return_value = [
+        FilePatchInfo(base_file="", head_file="def save():\n    lock.acquire()\n    return value\n",
+                      patch="", filename="app.py"),
+        FilePatchInfo(base_file="", head_file="def log():\n    token = load()\n    print(token)\n",
+                      patch="", filename="b.py"),
+    ]
+    provider.is_supported.side_effect = lambda capability: capability == "get_issue_comments"
+    ids = {item["path"]: item["finding_id"] for item in state["findings"]}
+    return provider, ids
+
+
+def test_verified_same_head_reviewer_resolves_only_evidence_backed_findings(monkeypatch):
+    _settings(monkeypatch)
+    provider, ids = _same_head_evidence_provider()
+    reviewer = _reviewer(provider)
+    reviewer.verified_same_head = True
+
+    reviewer._prepare_review_finding_state(
+        {"review": {"key_issues_to_review": []}}, diff_files=provider.get_diff_files.return_value
+    )
+
+    result = reviewer._review_state_result
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["app.py"]]["state"] == "RESOLVED"
+    assert records[ids["app.py"]]["resolution_evidence"] == "quoted-code-absent"
+    assert records[ids["b.py"]]["state"] == "ACTIVE"
+    assert result.resolved_ids == (ids["app.py"],)
+    assert result.unverified_ids == (ids["b.py"],)
+    assert result.state["last_run"]["complete"] is False
+    assert result.state["last_run"]["same_head_unverified"] == [ids["b.py"]]
+
+
+def test_default_same_head_review_keeps_the_veto_even_with_evidence(monkeypatch):
+    _settings(monkeypatch)
+    provider, ids = _same_head_evidence_provider()
+    reviewer = _reviewer(provider)
+
+    reviewer._prepare_review_finding_state(
+        {"review": {"key_issues_to_review": []}}, diff_files=provider.get_diff_files.return_value
+    )
+
+    result = reviewer._review_state_result
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["app.py"]]["state"] == "ACTIVE"
+    assert records[ids["b.py"]]["state"] == "ACTIVE"
+    assert result.resolved_ids == ()
+    assert result.unverified_ids == ()
+    assert all("resolution_evidence" not in item for item in result.state["findings"])
+
+
+def test_verified_same_head_chunked_review_cannot_resolve(monkeypatch):
+    _settings(monkeypatch)
+    provider, ids = _same_head_evidence_provider()
+    reviewer = _reviewer(provider)
+    reviewer.verified_same_head = True
+    reviewer.review_chunk_count = 2
+
+    reviewer._prepare_review_finding_state(
+        {"review": {"key_issues_to_review": []}}, diff_files=provider.get_diff_files.return_value
+    )
+
+    result = reviewer._review_state_result
+    assert result.resolved_ids == ()
+    assert set(result.unverified_ids) == {ids["app.py"], ids["b.py"]}
+    assert result.incomplete is True
+    assert all(item["state"] == "ACTIVE" for item in result.state["findings"])
+
+
+def test_verified_same_head_repeated_run_is_idempotent():
+    findings = [
+        {"path": "app.py", "body": "The lock is never released.", "line_start": 2, "line_end": 2,
+         "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+         "anchor_cause": "lock never released", "existing_code": "    lock.release()"},
+    ]
+    first_state = reconcile_review_findings(
+        None, findings, allow_resolution=False, head_sha="head-1",
+    ).state
+    finding_id = first_state["findings"][0]["finding_id"]
+    evidence = {finding_id: "quoted-code-absent"}
+
+    first = reconcile_review_findings(
+        first_state, [], allow_resolution=True, head_sha="head-1",
+        verified_same_head=True, same_head_evidence=evidence, run_id="run-1",
+    )
+    second = reconcile_review_findings(
+        first.state, [], allow_resolution=True, head_sha="head-1",
+        verified_same_head=True, same_head_evidence=evidence, run_id="run-1",
+    )
+
+    assert first.resolved_ids == (finding_id,)
+    assert second.resolved_ids == ()
+    assert second.changed is False
+    assert second.state == first.state
+    record = second.state["findings"][0]
+    assert record["state"] == "RESOLVED"
+    assert record["resolution_evidence"] == "quoted-code-absent"
+    assert record.get("reopened_count") is None

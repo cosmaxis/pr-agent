@@ -76,6 +76,7 @@ from pr_agent.algo.review_finding_state import (
     parse_review_state,
     reconcile_review_findings,
     render_lifecycle_summary,
+    same_head_absence_evidence,
 )
 from pr_agent.algo.review_json_output import (
     hosted_markdown_artifact,
@@ -377,15 +378,19 @@ class PRReviewer:
     _keep_review_failure_notices = False
 
     def __init__(self, pr_url: str, args: list = None,
-                 ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler, alias_notice: str = ""):
+                 ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler, alias_notice: str = "",
+                 *, verified_same_head: bool = False):
         """
         Initialize the PRReviewer object with the necessary attributes and objects to review a pull request.
 
         Args:
-            pr_url (str): The URL of the pull request to be reviewed.
+            pr_url (str): The URL of the pull request to review.
             ai_handler (BaseAiHandler): The AI handler to be used for the review. Defaults to None.
             args (list, optional): List of arguments passed to the PRReviewer class. Defaults to None.
             alias_notice (str, optional): One line shown under the review heading when the review runs for an alias.
+            verified_same_head (bool): Default False. Only the signed /review-head retry route may pass True
+                after verifying the request; it lets a fresh complete review resolve ACTIVE findings on the
+                same head when deterministic per-finding evidence shows the trigger is absent at that head.
         """
         self.git_provider = get_git_provider_with_context(pr_url)
         self.args = args
@@ -410,6 +415,7 @@ class PRReviewer:
         self._review_finding_previous_state = None
         self._review_state_preserved = False
         self._pending_sink_output = None
+        self.verified_same_head = bool(verified_same_head)
         defer_pr_context = _as_bool_setting(get_settings().pr_reviewer.get("per_commit_review", False))
         self._deferred_commit_messages = defer_pr_context or self.incremental.is_incremental
         self.pr_description, self.pr_description_files = (
@@ -1494,7 +1500,47 @@ class PRReviewer:
                 return value - len(update_suffix) - identity_overhead
         return None
 
-    def _prepare_review_finding_state(self, data: dict) -> None:
+    def _same_head_previous(self, previous_state: dict | None, head_sha: str) -> bool:
+        """Whether the stored state was last reviewed on the same, known head."""
+        if not isinstance(previous_state, dict) or not isinstance(head_sha, str) or not head_sha.strip():
+            return False
+        last_run = previous_state.get("last_run")
+        if not isinstance(last_run, dict):
+            return False
+        previous_head = last_run.get("head_sha")
+        return (
+            isinstance(previous_head, str)
+            and bool(previous_head.strip())
+            and previous_head.strip() == head_sha.strip()
+        )
+
+    @staticmethod
+    def _same_head_absence_evidence(
+        previous_state: dict | None,
+        current_findings: list[Finding],
+        diff_files,
+    ) -> dict[str, str]:
+        """Deterministic per-finding evidence that an absent ACTIVE finding's trigger is gone now."""
+        current_ids = {finding["finding_id"] for finding in normalize_findings(current_findings)}
+        files_by_name = {
+            getattr(diff_file, "filename", None): diff_file
+            for diff_file in (diff_files or [])
+            if isinstance(getattr(diff_file, "filename", None), str) and diff_file.filename
+        }
+        evidence = {}
+        for record in (previous_state or {}).get("findings", []):
+            if not isinstance(record, dict) or record.get("state") != "ACTIVE":
+                continue
+            finding_id = record.get("finding_id")
+            if not isinstance(finding_id, str) or not finding_id or finding_id in current_ids:
+                continue
+            path = str(record.get("path") or "").strip().strip(chr(96)).lstrip("/")
+            proof = same_head_absence_evidence(record, files_by_name.get(path))
+            if proof:
+                evidence[finding_id] = proof
+        return evidence
+
+    def _prepare_review_finding_state(self, data: dict, diff_files=None) -> None:
         self._review_state_result = None
         self._review_state_blocked = False
         self._review_state_block_reason = None
@@ -1565,13 +1611,25 @@ class PRReviewer:
                 else not self.review_chunk_hit_limit
             )
         )
+        head_sha = self._review_head_sha()
+        verified_same_head = bool(getattr(self, "verified_same_head", False))
+        same_head_evidence = None
+        if (
+            verified_same_head
+            and allow_resolution
+            and getattr(self, "review_chunk_count", 1) == 1
+            and self._same_head_previous(parsed.state, head_sha)
+        ):
+            same_head_evidence = self._same_head_absence_evidence(parsed.state, current_findings, diff_files)
         result = reconcile_review_findings(
             parsed.state,
             current_findings,
             allow_resolution=allow_resolution,
             excluded_files=incomplete_files,
-            head_sha=self._review_head_sha(),
+            head_sha=head_sha,
             run_id=self._review_run_id(),
+            verified_same_head=verified_same_head,
+            same_head_evidence=same_head_evidence,
         )
         if parsed.state is not None or result.changed:
             self._review_state_result = result
@@ -2293,7 +2351,7 @@ class PRReviewer:
 
         if self._prepare_cancelled():
             return ""
-        self._prepare_review_finding_state(data)
+        self._prepare_review_finding_state(data, diff_files=diff_files)
         # Inline publication returns a pruned copy; the external sinks get the complete review, as /improve's do.
         complete_data = data
         if self._prepare_cancelled():

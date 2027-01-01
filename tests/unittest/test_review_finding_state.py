@@ -9,6 +9,7 @@ from pr_agent.algo.review_finding_state import (
     normalize_finding,
     parse_review_state,
     reconcile_review_findings,
+    same_head_absence_evidence,
     serialize_review_state,
 )
 
@@ -884,3 +885,163 @@ def test_resolved_finding_reopens_only_on_a_new_head():
     assert record["reopened_count"] == 1
     assert result.reopened_ids == (finding_id,)
     assert result.incomplete is False
+
+
+def _same_head_state_with_two_active():
+    findings = [
+        {**_finding("The lock is never released.", "app.py"), "anchor_symbol": "_save",
+         "anchor_rule": "unreleased-lock", "anchor_cause": "lock never released"},
+        {**_finding("The token is logged.", "b.py"), "anchor_symbol": "_log",
+         "anchor_rule": "logged-secret", "anchor_cause": "token written to log"},
+    ]
+    return reconcile_review_findings(None, findings, allow_resolution=False, head_sha="head-1").state
+
+
+def _ids_by_path(state):
+    return {item["path"]: item["finding_id"] for item in state["findings"]}
+
+
+def _app_finding():
+    return {**_finding("The lock is never released.", "app.py"), "anchor_symbol": "_save",
+            "anchor_rule": "unreleased-lock", "anchor_cause": "lock never released"}
+
+
+def test_same_head_resolution_requires_the_explicit_verified_parameter():
+    previous = _same_head_state_with_two_active()
+    ids = _ids_by_path(previous)
+
+    result = reconcile_review_findings(
+        previous, [], allow_resolution=True, head_sha="head-1",
+        same_head_evidence={ids["app.py"]: "quoted-code-absent"},
+    )
+
+    states = {item["finding_id"]: item["state"] for item in result.state["findings"]}
+    assert states == {ids["app.py"]: "ACTIVE", ids["b.py"]: "ACTIVE"}
+    assert result.resolved_ids == ()
+    assert result.unverified_ids == ()
+    assert result.incomplete is False
+    assert all("resolution_evidence" not in item for item in result.state["findings"])
+
+
+def test_verified_same_head_resolves_only_findings_with_positive_evidence():
+    previous = _same_head_state_with_two_active()
+    ids = _ids_by_path(previous)
+
+    result = reconcile_review_findings(
+        previous, [], allow_resolution=True, head_sha="head-1",
+        verified_same_head=True, same_head_evidence={ids["app.py"]: "quoted-code-absent"},
+    )
+
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["app.py"]]["state"] == "RESOLVED"
+    assert records[ids["app.py"]]["resolution_evidence"] == "quoted-code-absent"
+    assert records[ids["app.py"]]["resolved_head_sha"] == "head-1"
+    assert records[ids["b.py"]]["state"] == "ACTIVE"
+    assert "resolved_at" not in records[ids["b.py"]]
+    assert result.resolved_ids == (ids["app.py"],)
+    assert result.unverified_ids == (ids["b.py"],)
+    assert result.incomplete is True
+    assert result.state["last_run"]["complete"] is False
+    assert result.state["last_run"]["kind"] == "partial"
+    assert result.state["last_run"]["same_head_unverified"] == [ids["b.py"]]
+
+
+def test_verified_same_head_with_evidence_for_every_absent_finding_is_complete():
+    previous = _same_head_state_with_two_active()
+    ids = _ids_by_path(previous)
+
+    result = reconcile_review_findings(
+        previous, [], allow_resolution=True, head_sha="head-1", verified_same_head=True,
+        same_head_evidence={ids["app.py"]: "quoted-code-absent", ids["b.py"]: "anchor-symbol-absent"},
+    )
+
+    assert result.resolved_ids == tuple(sorted((ids["app.py"], ids["b.py"])))
+    assert result.unverified_ids == ()
+    assert result.incomplete is False
+    assert result.state["last_run"]["complete"] is True
+    assert result.state["last_run"]["kind"] == "full"
+    assert "same_head_unverified" not in result.state["last_run"]
+
+
+def test_verified_same_head_requires_a_complete_review_to_resolve():
+    previous = _same_head_state_with_two_active()
+    ids = _ids_by_path(previous)
+
+    result = reconcile_review_findings(
+        previous, [], allow_resolution=False, head_sha="head-1",
+        verified_same_head=True, same_head_evidence={ids["app.py"]: "quoted-code-absent"},
+    )
+
+    assert result.resolved_ids == ()
+    assert result.incomplete is False
+    assert result.state["last_run"]["complete"] is False
+    assert all(item["state"] == "ACTIVE" for item in result.state["findings"])
+
+
+def test_verified_same_head_keeps_a_still_reported_finding_active():
+    previous = _same_head_state_with_two_active()
+    ids = _ids_by_path(previous)
+
+    result = reconcile_review_findings(
+        previous, [_app_finding()], allow_resolution=True, head_sha="head-1",
+        verified_same_head=True, same_head_evidence={ids["app.py"]: "quoted-code-absent"},
+    )
+
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["app.py"]]["state"] == "ACTIVE"
+    assert records[ids["b.py"]]["state"] == "ACTIVE"
+    assert result.resolved_ids == ()
+    assert result.unverified_ids == (ids["b.py"],)
+
+
+def test_verified_same_head_evidence_does_not_override_ambiguity():
+    previous = _same_head_state_with_two_active()
+    ids = _ids_by_path(previous)
+    # A pre-anchor duplicate of the app.py finding makes the match ambiguous.
+    previous["findings"].append({
+        "finding_id": "legacy-dup", "state": "ACTIVE", "path": "app.py",
+        "body": "The lock is never released.", "line_start": 2, "line_end": 2,
+    })
+
+    result = reconcile_review_findings(
+        previous, [_app_finding()], allow_resolution=True, head_sha="head-1",
+        verified_same_head=True,
+        same_head_evidence={ids["app.py"]: "quoted-code-absent", ids["b.py"]: "anchor-symbol-absent"},
+    )
+
+    assert result.resolved_ids == ()
+    assert result.incomplete is True
+    assert all(item["state"] == "ACTIVE" for item in result.state["findings"])
+
+
+def test_absence_evidence_checker():
+    from pr_agent.algo.types import FilePatchInfo
+
+    def diff(head, patch=""):
+        return FilePatchInfo(base_file="", head_file=head, patch=patch, filename="app.py")
+
+    def record(**extra):
+        return {"finding_id": "x", "state": "ACTIVE", "path": "app.py",
+                "body": "b", "line_start": 2, "line_end": 3, **extra}
+
+    head = "def save():\n    lock.acquire()\n    return value\n"
+    # Quoted defective code present at the anchor and elsewhere -> no evidence.
+    assert same_head_absence_evidence(record(existing_code="    lock.acquire()\n    return value"), diff(head)) is None
+    assert same_head_absence_evidence(record(existing_code="    return value"), diff(head)) is None
+    # Quoted code that never existed in the file -> positive evidence.
+    assert same_head_absence_evidence(record(existing_code="    lock.release()"), diff(head)) == "quoted-code-absent"
+    # Anchor symbol present / absent.
+    assert same_head_absence_evidence(record(anchor_symbol="save"), diff(head)) is None
+    assert same_head_absence_evidence(record(anchor_symbol="load"), diff(head)) == "anchor-symbol-absent"
+    # No code or symbol evidence: only an anchor range past the end of the file counts.
+    assert same_head_absence_evidence(record(), diff(head)) is None
+    assert same_head_absence_evidence(record(line_start=20, line_end=21), diff(head)) == "anchor-range-missing"
+    # Patch-only file: quoted code present in the patch or absent from it.
+    patch = "+\n@@ -1,2 +1,3 @@\n+def save():\n+    lock.release()\n"
+    assert same_head_absence_evidence(record(existing_code="    lock.release()"), diff("", patch)) is None
+    assert same_head_absence_evidence(record(existing_code="    lock.acquire()"), diff("", patch)) == "quoted-code-absent"
+    # Missing or unreadable file content gives no evidence.
+    assert same_head_absence_evidence(record(existing_code="x"), None) is None
+    broken = FilePatchInfo(base_file="", head_file="def save():\n", patch="", filename="app.py",
+                           content_fetch_failed=True)
+    assert same_head_absence_evidence(record(existing_code="x"), broken) is None

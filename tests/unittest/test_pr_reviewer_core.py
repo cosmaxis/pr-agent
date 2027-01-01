@@ -499,9 +499,9 @@ async def test_run_review_offloads_overridden_prepare_pr_review_hooks(monkeypatc
     hook_threads = []
 
     class CustomReviewer(PRReviewer):
-        def _prepare_review_finding_state(self, data: dict) -> None:
+        def _prepare_review_finding_state(self, data: dict, diff_files=None) -> None:
             hook_threads.append(("finding_state", threading.get_ident()))
-            super()._prepare_review_finding_state(data)
+            super()._prepare_review_finding_state(data, diff_files=diff_files)
 
         def _publish_key_issues_as_inline_comments(self, data: dict) -> dict:
             hook_threads.append(("inline", threading.get_ident()))
