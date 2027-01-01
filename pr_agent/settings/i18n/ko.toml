@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ 이후 푸시된 변경으로 처리됨: {count}개
 lifecycle_reappeared = "- ↩️ 이전 수정 후 다시 나타남: {count}개 ({items})"
 lifecycle_still_open = "- ⏳ 여전히 미해결: {count}개"
 lifecycle_new = "- ✚ 이번 실행에서 새로 발견됨: {count}개"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 alias_notice = "/improve는 /review에 통합되었으며 다음 버전에서 제거됩니다."

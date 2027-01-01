@@ -354,6 +354,24 @@ def _match_current_to_previous(
     return matches, match_kind, ambiguous, migrated
 
 
+def _has_reopen_evidence(previous: Mapping[str, Any], head_sha: object, previous_head_sha: object) -> bool:
+    """Reopen only when the reviewed head is known and differs from where it was resolved.
+
+    A RESOLVED record is re-detected at its anchor by a fresh review. That is evidence the
+    defect is present now, but it reopens history only when the code has moved on since the
+    resolution head; on the same head (or with no known head) it is a contradiction that must
+    keep history and report ambiguity.
+    """
+    current = head_sha.strip() if isinstance(head_sha, str) else ""
+    if not current:
+        return False
+    resolved_head = previous.get("resolved_head_sha")
+    basis = resolved_head.strip() if isinstance(resolved_head, str) and resolved_head.strip() else ""
+    if not basis and isinstance(previous_head_sha, str):
+        basis = previous_head_sha.strip()
+    return bool(basis) and basis != current
+
+
 def reconcile_review_findings(
     previous_state: Mapping[str, Any] | None,
     current_findings: Iterable[Finding | Mapping[str, Any]],
@@ -397,8 +415,6 @@ def reconcile_review_findings(
     # Only nearby-location migration is a guess; it is reported as ambiguous and holds resolution.
     location_migrations = {finding_id for finding_id in migrated if match_kind.get(finding_id) == "location"}
     ambiguous_ids = set(ambiguous_current) | location_migrations
-    incomplete = bool(ambiguous_ids)
-    resolved_allowed = resolution_allowed and not incomplete
     reconciled: dict[str, dict[str, Any]] = {}
     resolved_ids: list[str] = []
     reopened_ids: list[str] = []
@@ -419,6 +435,15 @@ def reconcile_review_findings(
         else:
             record = copy.deepcopy(previous)
             old_state = record.get("state")
+            if old_state == "RESOLVED" and not (
+                match_kind[finding_id] != "location"
+                and _has_reopen_evidence(previous, head_sha, previous_head_sha)
+            ):
+                # A fresh review reported a finding stored as resolved without evidence the
+                # defect returned since the resolution head: keep history and surface the conflict.
+                ambiguous_ids.add(previous["finding_id"])
+                reconciled[previous["finding_id"]] = record
+                continue
             keep_previous_identity = match_kind[finding_id] == "legacy" and finding_id not in migrated
             if keep_previous_identity:
                 record.update({key: value for key, value in current_finding.items() if key != "finding_id"})
@@ -438,6 +463,8 @@ def reconcile_review_findings(
             record["last_seen_head_sha"] = head_sha
         reconciled[record["finding_id"]] = record
 
+    incomplete = bool(ambiguous_ids)
+    resolved_allowed = resolution_allowed and not incomplete
     for finding_id, previous in previous_by_id.items():
         if finding_id in handled_previous_ids or finding_id in reconciled:
             continue
@@ -484,7 +511,7 @@ def reconcile_review_findings(
 
 def _previous_finding_entry(finding: Mapping[str, Any]) -> dict[str, Any]:
     match = _FINDING_HEADER_RE.fullmatch(finding["body"])
-    entry = {
+    return {
         "state": finding["state"].lower(),
         "relevant_file": finding["path"],
         "start_line": finding.get("line_start"),
@@ -492,45 +519,30 @@ def _previous_finding_entry(finding: Mapping[str, Any]) -> dict[str, Any]:
         "issue_header": match.group("header") if match else "",
         "issue_content": match.group("content") if match else finding["body"],
     }
-    if finding.get("reply"):
-        entry["reply"] = finding["reply"]
-    return entry
 
 
 def render_previous_findings(
     state: Mapping[str, Any] | None,
     max_chars: int,
-    dismissed: Iterable[Finding | Mapping[str, Any]] = (),
 ) -> str:
-    """Return the stored findings as a JSON block for the /review prompt, empty when none fit.
+    """Return ACTIVE stored findings as a JSON block for auxiliary views, empty when none fit.
 
-    Active findings come first, then dismissed ones (inline threads a human resolved without a fix, given as
-    findings with an optional `reply`), then resolved ones, each newest first. A dismissed finding replaces
-    the stored finding with the same id, and neither is rendered when the dismissed entry does not fit.
-    Each finding is split back into the `issue_header` and `issue_content` the model emitted, so it can
-    repeat a still-valid finding verbatim and keep its identity across runs. The block stays within
-    `max_chars` (0 disables it).
+    Only ACTIVE records are ever rendered: RESOLVED and dismissed entries are never shown to a
+    model. The primary review prompt no longer includes this block at all; reconciliation
+    happens locally against history. Each finding is split back into the `issue_header` and
+    `issue_content` the model emitted. The block stays within `max_chars` (0 disables it).
     """
     if max_chars <= 0:
         return ""
-    dismissed_by_id = {}
-    for finding in dismissed:
-        normalized = normalize_finding(finding)
-        if normalized is not None:
-            normalized["state"] = "DISMISSED"
-            reply = finding.reply if isinstance(finding, Finding) else finding.get("reply")
-            if reply:
-                normalized["reply"] = reply
-            dismissed_by_id.setdefault(normalized["finding_id"], normalized)
-    findings = [finding for finding in (state or {}).get("findings", [])
-                if finding.get("finding_id") not in dismissed_by_id]
-    active = [finding for finding in findings if finding.get("state") == "ACTIVE"]
+    active = [
+        finding for finding in (state or {}).get("findings", [])
+        if isinstance(finding, Mapping) and finding.get("state") == "ACTIVE"
+        and isinstance(finding.get("body"), str)
+    ]
     active.sort(key=lambda finding: str(finding.get("last_seen") or ""), reverse=True)
-    resolved = [finding for finding in findings if finding.get("state") == "RESOLVED"]
-    resolved.sort(key=lambda finding: str(finding.get("resolved_at") or ""), reverse=True)
     entries = []
     context_chars = 2  # JSON array brackets.
-    for finding in active + list(dismissed_by_id.values()) + resolved:
+    for finding in active:
         entry = _previous_finding_entry(finding)
         entry_chars = len(json.dumps([entry], ensure_ascii=False, indent=2)) - 2
         if context_chars + entry_chars <= max_chars:
@@ -616,13 +628,19 @@ def render_lifecycle_summary(
     resolved = [finding_id for finding_id in result.resolved_ids if finding_id in previous_by_id]
     reopened_ids = set(result.reopened_ids)
     reopened = [finding_id for finding_id in result.reopened_ids if finding_id in previous_by_id]
+    result_by_id = {
+        finding.get("finding_id"): finding
+        for finding in result.state.get("findings", [])
+        if isinstance(finding, Mapping)
+    }
     new_ids = [finding_id for finding_id in current_ids if finding_id not in previous_by_id]
     still_open = [
         finding_id
         for finding_id in previous_active_ids
         if finding_id in current_ids and finding_id not in reopened_ids
     ]
-    if not (resolved or reopened or new_ids):
+    incomplete_ids = list(dict.fromkeys([*result.ambiguous_ids, *result.unverified_ids]))
+    if not (resolved or reopened or new_ids or incomplete_ids):
         return ""
     lines = []
     if previous_active_ids:
@@ -644,6 +662,16 @@ def render_lifecycle_summary(
         lines.append(t("review.lifecycle_still_open", count=len(still_open)))
     if new_ids:
         lines.append(t("review.lifecycle_new", count=len(new_ids)))
+    if incomplete_ids:
+        items = ", ".join(
+            _location_code_span(_finding_location(record))
+            for record in (
+                previous_by_id.get(finding_id) or result_by_id.get(finding_id)
+                for finding_id in incomplete_ids
+            )
+            if isinstance(record, Mapping)
+        )
+        lines.append(t("review.lifecycle_incomplete", count=len(incomplete_ids), items=items))
     return "\n".join(lines)
 
 

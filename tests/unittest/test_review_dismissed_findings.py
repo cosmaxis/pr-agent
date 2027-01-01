@@ -97,70 +97,42 @@ def test_provider_without_thread_support_and_failing_provider_add_nothing():
     assert _reviewer(failing)._load_dismissed_key_issues() == []
 
 
-def test_without_dismissed_findings_the_block_is_unchanged():
-    state = reconcile_review_findings(
-        None, [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 2, "line_end": 2}],
-        allow_resolution=False, head_sha="head-1").state
-
-    assert render_previous_findings(state, 10_000, ()) == render_previous_findings(state, 10_000)
-    assert json.loads(render_previous_findings(state, 10_000))[0]["state"] == "active"
-
-
-def test_dismissed_finding_replaces_the_active_one_and_sorts_before_resolved():
-    first = reconcile_review_findings(
-        None,
-        [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 2, "line_end": 2},
-         {"path": "db.py", "body": "**Performance**\n\nOne query per row.", "line_start": 7, "line_end": 7},
-         {"path": "api.py", "body": "**Security**\n\nThe token is logged.", "line_start": 4, "line_end": 4}],
-        allow_resolution=False, head_sha="head-1").state
-    state = reconcile_review_findings(
-        first,
-        [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 2, "line_end": 2},
-         {"path": "api.py", "body": "**Security**\n\nThe token is logged.", "line_start": 4, "line_end": 4}],
-        allow_resolution=True, head_sha="head-2").state
-    dismissed = [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 3, "line_end": 3, "reply": "By design."}]
-
-    context = json.loads(render_previous_findings(state, 10_000, dismissed))
-
-    assert [(entry["state"], entry["relevant_file"]) for entry in context] == [
-        ("active", "api.py"), ("dismissed", "app.py"), ("resolved", "db.py")]
-    assert context[1] == {"state": "dismissed", "relevant_file": "app.py", "start_line": 3, "end_line": 3,
-                          "issue_header": "Possible Issue", "issue_content": "The lock is never released.",
-                          "reply": "By design."}
-
-
-def test_tight_budget_keeps_active_before_dismissed_before_resolved():
+def _active_and_resolved_state():
     first = reconcile_review_findings(
         None,
         [{"path": "api.py", "body": "**Security**\n\nThe token is logged.", "line_start": 4, "line_end": 4},
          {"path": "db.py", "body": "**Performance**\n\nOne query per row.", "line_start": 7, "line_end": 7}],
         allow_resolution=False, head_sha="head-1").state
-    state = reconcile_review_findings(
+    return reconcile_review_findings(
         first, [{"path": "api.py", "body": "**Security**\n\nThe token is logged.", "line_start": 4, "line_end": 4}],
         allow_resolution=True, head_sha="head-2").state
-    dismissed = [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 2, "line_end": 2}]
-    full = render_previous_findings(state, 10_000, dismissed)
-
-    def states(budget):
-        return [entry["state"] for entry in json.loads(render_previous_findings(state, budget, dismissed))]
-
-    assert states(len(full)) == ["active", "dismissed", "resolved"]
-    assert states(len(full) - 1) == ["active", "dismissed"]
-    active_only = len(render_previous_findings({"findings": [f for f in state["findings"]
-                                                            if f["state"] == "ACTIVE"]}, 10_000))
-    assert states(active_only) == ["active"]
 
 
-def test_dismissed_finding_missing_from_the_state_is_rendered_within_the_budget():
-    dismissed = [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 2, "line_end": 2},
-                 {"path": "big.py", "body": "**Bug**\n\n" + "x" * 500, "line_start": 1, "line_end": 1}]
-    one_entry = len(render_previous_findings(None, 10_000, dismissed[:1]))
+def test_render_previous_findings_never_includes_resolved_or_dismissed_entries():
+    state = _active_and_resolved_state()
+    state["findings"].append({
+        "finding_id": "d1sm1ssed000", "state": "DISMISSED", "path": "app.py",
+        "body": "Dismissed finding.", "line_start": 2, "line_end": 2, "reply": "By design.",
+    })
 
-    context = json.loads(render_previous_findings(None, one_entry, dismissed))
+    context = json.loads(render_previous_findings(state, 10_000))
 
-    assert [entry["relevant_file"] for entry in context] == ["app.py"]
-    assert "reply" not in context[0]
-    assert render_previous_findings(None, 0, dismissed) == ""
+    assert [(entry["state"], entry["relevant_file"]) for entry in context] == [("active", "api.py")]
+    assert "Dismissed finding." not in render_previous_findings(state, 10_000)
+    assert "One query per row." not in render_previous_findings(state, 10_000)
+    assert render_previous_findings(None, 10_000) == ""
+
+
+def test_render_previous_findings_budget_only_counts_active_entries():
+    state = _active_and_resolved_state()
+    active_only = len(render_previous_findings(
+        {"findings": [finding for finding in state["findings"] if finding["state"] == "ACTIVE"]}, 10_000
+    ))
+    full = render_previous_findings(state, 10_000)
+
+    assert render_previous_findings(state, active_only) == full
+    assert render_previous_findings(state, active_only - 1) == ""
+    assert render_previous_findings(state, 0) == ""
 
 
 def test_human_resolved_gitlab_threads_match_the_stored_finding_identity():
@@ -175,14 +147,6 @@ def test_human_resolved_gitlab_threads_match_the_stored_finding_identity():
     assert len(dismissed) == 1
     assert normalize_finding(dismissed[0])["finding_id"] == state["findings"][0]["finding_id"]
 
-
-def test_dismissed_entry_too_large_for_the_budget_does_not_fall_back_to_the_active_finding():
-    state = reconcile_review_findings(
-        None, [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 2, "line_end": 2}],
-        allow_resolution=False, head_sha="head-1").state
-    dismissed = [{"path": "app.py", "body": _KEY_ISSUE_BODY, "line_start": 2, "line_end": 2, "reply": "x" * 500}]
-
-    assert render_previous_findings(state, len(render_previous_findings(state, 10_000)), dismissed) == ""
 
 
 def _round_trip_dismissed(monkeypatch, committable, **issue):

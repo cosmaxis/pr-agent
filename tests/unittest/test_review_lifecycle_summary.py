@@ -161,3 +161,16 @@ def test_locations_with_a_newline_or_the_state_marker_are_neutralized():
     summary = render_lifecycle_summary(previous, result)
     assert "\n" in summary and "\n恶意.rb" not in summary
     assert "<\!" in summary and "<!-- pr-agent-review-state" not in summary
+
+
+def test_ambiguous_matches_show_an_incomplete_line():
+    previous = {"findings": [_finding("a", "src/app.py", start=7, end=9)], "last_run": {"head_sha": "h"}}
+    result = ReconciliationResult(
+        state={"findings": [_finding("a", "src/app.py", start=7, end=9)], "last_run": {"head_sha": "h"}},
+        changed=False, resolved_ids=(), reopened_ids=(), ambiguous_ids=("a",), incomplete=True,
+    )
+
+    summary = render_lifecycle_summary(previous, result)
+
+    assert "incomplete" in summary
+    assert "`src/app.py:7-9`" in summary

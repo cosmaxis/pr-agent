@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ {count} resueltos por los pushes desde entonces: {i
 lifecycle_reappeared = "- ↩️ {count} reaparecidos tras una corrección anterior: {items}"
 lifecycle_still_open = "- ⏳ {count} siguen abiertos"
 lifecycle_new = "- ✚ {count} nuevos en esta revisión"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 no_suggestions = "No se encontraron sugerencias para mejorar este PR."

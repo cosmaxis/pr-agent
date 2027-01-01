@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ 後續推送的變更已處理 {count} 項：{items
 lifecycle_reappeared = "- ↩️ 先前修正後再次出現 {count} 項：{items}"
 lifecycle_still_open = "- ⏳ 仍未解決：{count} 項"
 lifecycle_new = "- ✚ 本次新增的審查發現：{count} 項"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 alias_notice = "/improve 已整合至 /review，並將於下一個版本移除。"

@@ -797,3 +797,90 @@ def test_two_current_findings_claiming_one_legacy_record_are_both_reported_ambig
     # The current findings are kept as new active records, not merged into the legacy one or dropped.
     assert {first_id, second_id} <= ids
     assert result.state["last_run"]["complete"] is False
+
+
+def _resolved_state(head_sha="head-2"):
+    first = reconcile_review_findings(
+        None, [_finding()], allow_resolution=True, head_sha="head-1", timestamp="2026-01-01T00:00:00Z",
+    ).state
+    return reconcile_review_findings(
+        first, [], allow_resolution=True, head_sha=head_sha, timestamp="2026-01-01T00:01:00Z",
+    ).state
+
+
+def test_resolved_finding_reported_again_on_the_same_head_keeps_history_and_marks_incomplete():
+    resolved = _resolved_state("head-2")
+    finding_id = resolved["findings"][0]["finding_id"]
+
+    result = reconcile_review_findings(
+        resolved, [_finding()], allow_resolution=True, head_sha="head-2", timestamp="2026-01-01T00:02:00Z",
+    )
+
+    record = result.state["findings"][0]
+    assert record["state"] == "RESOLVED"
+    assert record["resolved_head_sha"] == "head-2"
+    assert "reopened_count" not in record
+    assert result.reopened_ids == ()
+    assert result.ambiguous_ids == (finding_id,)
+    assert result.incomplete is True
+    assert result.state["last_run"]["complete"] is False
+    assert result.state["last_run"]["kind"] == "partial"
+    assert result.state["last_run"]["ambiguous_matches"] == [finding_id]
+
+
+def test_resolved_finding_without_any_resolution_head_does_not_reopen():
+    resolved = _resolved_state("head-2")
+    resolved["findings"][0].pop("resolved_head_sha", None)
+    resolved["last_run"]["head_sha"] = ""
+    finding_id = resolved["findings"][0]["finding_id"]
+
+    result = reconcile_review_findings(
+        resolved, [_finding()], allow_resolution=True, head_sha="head-3",
+    )
+
+    assert result.state["findings"][0]["state"] == "RESOLVED"
+    assert result.reopened_ids == ()
+    assert result.ambiguous_ids == (finding_id,)
+    assert result.incomplete is True
+
+
+def test_nearby_location_migration_never_reopens_a_resolved_record():
+    legacy = _finding("The lock is never released.")
+    legacy_state = reconcile_review_findings(
+        None, [legacy], allow_resolution=True, head_sha="head-1", timestamp="2026-01-01T00:00:00Z",
+    ).state
+    legacy_state["findings"][0].pop("legacy_finding_id")
+    resolved = reconcile_review_findings(
+        legacy_state, [], allow_resolution=True, head_sha="head-2", timestamp="2026-01-01T00:01:00Z",
+    ).state
+    legacy_id = resolved["findings"][0]["finding_id"]
+    assert resolved["findings"][0]["state"] == "RESOLVED"
+
+    result = reconcile_review_findings(
+        resolved, [_anchored(body="Reworded legacy finding.")], allow_resolution=True, head_sha="head-3",
+        timestamp="2026-01-01T00:02:00Z",
+    )
+
+    record = next(item for item in result.state["findings"] if item["finding_id"] == legacy_id)
+    assert record["state"] == "RESOLVED"
+    # History is kept as stored: an unverified nearby-location match does not rewrite it.
+    assert "anchor_symbol" not in record
+    assert "migrated_from" not in record
+    assert result.reopened_ids == ()
+    assert legacy_id in result.ambiguous_ids
+    assert result.incomplete is True
+
+
+def test_resolved_finding_reopens_only_on_a_new_head():
+    resolved = _resolved_state("head-2")
+    finding_id = resolved["findings"][0]["finding_id"]
+
+    result = reconcile_review_findings(
+        resolved, [_finding()], allow_resolution=True, head_sha="head-3", timestamp="2026-01-01T00:02:00Z",
+    )
+
+    record = result.state["findings"][0]
+    assert record["state"] == "ACTIVE"
+    assert record["reopened_count"] == 1
+    assert result.reopened_ids == (finding_id,)
+    assert result.incomplete is False
