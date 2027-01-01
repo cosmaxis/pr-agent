@@ -1308,3 +1308,63 @@ def test_codex_repro_anchor_collision_exact_location_preferred_over_tolerance():
     assert records[ids[12]]["state"] == "RESOLVED"
     assert run2.ambiguous_ids == ()
     assert run2.incomplete is False
+
+
+def test_codex_repro_near_collision_both_reported_not_ambiguous():
+    def collision(line, body):
+        return {"path": "app.py", "body": body, "line_start": line, "line_end": line,
+                "anchor_symbol": "__init__", "anchor_rule": "unchecked", "anchor_cause": "lookup may be None"}
+
+    first, second = collision(10, "first class lookup"), collision(12, "second class lookup")
+    run1 = reconcile_review_findings(None, [first, second], allow_resolution=False, head_sha="h1")
+    ids = {item["line_start"]: item["finding_id"] for item in run1.state["findings"]}
+    assert len(set(ids.values())) == 2
+
+    # Both colliding findings re-reported with reworded prose on the next head: each keeps its
+    # own exact id, bodies update, nothing is ambiguous and the state stays valid.
+    run2 = reconcile_review_findings(
+        run1.state,
+        [dict(first, body="first reworded"), dict(second, body="second reworded")],
+        allow_resolution=True, head_sha="h2",
+    )
+    records = {item["finding_id"]: item for item in run2.state["findings"]}
+    assert records[ids[10]]["body"] == "first reworded"
+    assert records[ids[12]]["body"] == "second reworded"
+    assert {item["state"] for item in run2.state["findings"]} == {"ACTIVE"}
+    assert run2.resolved_ids == ()
+    assert run2.ambiguous_ids == ()
+    assert run2.incomplete is False
+    assert parse_review_state(f"review\n\n{serialize_review_state(run2.state)}").valid is True
+
+    # Both present again on the same head: no reopening, no resolution, no ambiguity.
+    run3 = reconcile_review_findings(
+        run2.state,
+        [dict(first, body="first again"), dict(second, body="second again")],
+        allow_resolution=True, head_sha="h2",
+    )
+    assert run3.resolved_ids == ()
+    assert run3.ambiguous_ids == ()
+    assert run3.incomplete is False
+    assert {item["state"] for item in run3.state["findings"]} == {"ACTIVE"}
+
+    # Only line 10 reported on another head: line 10 stays active, line 12 resolves.
+    run4 = reconcile_review_findings(
+        run2.state, [dict(first, body="first again")], allow_resolution=True, head_sha="h3",
+    )
+    records4 = {item["finding_id"]: item for item in run4.state["findings"]}
+    assert records4[ids[10]]["state"] == "ACTIVE"
+    assert records4[ids[12]]["state"] == "RESOLVED"
+    assert run4.ambiguous_ids == ()
+    assert run4.incomplete is False
+
+    # A line-11 finding is near both, exact to neither: ambiguous and resolves nothing.
+    run5 = reconcile_review_findings(
+        run2.state, [collision(11, "only line eleven")], allow_resolution=True, head_sha="h3",
+    )
+    current_id = normalize_finding(collision(11, "only line eleven"))["finding_id"]
+    records5 = {item["finding_id"]: item for item in run5.state["findings"]}
+    assert run5.ambiguous_ids == (current_id,)
+    assert run5.resolved_ids == ()
+    assert run5.incomplete is True
+    assert records5[ids[10]]["state"] == "ACTIVE"
+    assert records5[ids[12]]["state"] == "ACTIVE"

@@ -2158,7 +2158,9 @@ def test_codex_repro_no_source_state_overflow_keeps_previous_marker(monkeypatch)
     assert len(new_marker) > len(prev_marker) + 20
     provider.max_comment_chars = 100000
     overhead = 100000 - reviewer._review_comment_max_chars()
-    provider.max_comment_chars = len(prev_marker) + 5 + overhead  # new marker cannot fit, previous can
+    # Room for the previous marker plus the complete no-source notice, not for the larger new
+    # state with its added resolved section.
+    provider.max_comment_chars = len(prev_marker) + 250 + overhead
     provider.publish_persistent_comment_full = MagicMock(return_value=object())
 
     assert reviewer._publish_no_source_outcome() is True
@@ -2168,7 +2170,35 @@ def test_codex_repro_no_source_state_overflow_keeps_previous_marker(monkeypatch)
     parsed = parse_review_state(body)
     assert parsed.valid is True
     assert parsed.state == previous  # previous marker preserved, state not advanced on overflow
+    assert "No reviewable source changes" in body
+    assert "not an approval" in body
+    assert "`gone.py`" in body
+    assert "..." not in body.split("<!-- pr-agent-review-state", 1)[0]
     assert old.body.endswith(prev_marker)
+
+
+def test_codex_repro_no_source_overflow_previous_marker_truncation_publishes_standalone(monkeypatch):
+    reviewer, provider, previous, old = _no_source_reviewer(monkeypatch)
+    prev_marker = serialize_review_state(previous)
+    provider.max_comment_chars = 100000
+    overhead = 100000 - reviewer._review_comment_max_chars()
+    # The previous marker fits alone, but appending it to the full notice would truncate the
+    # notice, so the canonical review must stay untouched and a standalone notice is published.
+    provider.max_comment_chars = len(prev_marker) + 5 + overhead
+    provider.publish_persistent_comment_full = MagicMock(return_value=object())
+    provider.publish_comment = MagicMock(return_value=SimpleNamespace(id=1))
+
+    assert reviewer._publish_no_source_outcome() is True
+
+    provider.publish_persistent_comment_full.assert_not_called()
+    provider.publish_comment.assert_called_once()
+    body = provider.publish_comment.call_args.args[0]
+    assert "No reviewable source changes" in body
+    assert "not an approval" in body
+    assert "Standalone PR Review" in body
+    assert PRReviewIdentity.REGULAR.value not in body
+    assert old.body.endswith(prev_marker)
+    assert provider.edited == []
 
 
 def test_codex_repro_no_source_overflow_without_room_publishes_standalone(monkeypatch):

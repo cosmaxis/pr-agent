@@ -393,10 +393,15 @@ def _match_current_to_previous(
                     exact_matches.append(previous)
                 elif _near_line_ranges(_finding_range(previous), _finding_range(finding)):
                     near_matches.append(previous)
-            # Prefer the exact quoted location; several colliding findings sharing an anchor tuple
-            # can sit within the drift tolerance, and only the same location is the same defect.
-            for previous in exact_matches or near_matches:
+            # Only the same location is the same defect. An exact id or exact range match
+            # suppresses near-tolerance candidates; near records are used only when nothing
+            # exact matched, so two colliding findings within tolerance do not turn ambiguous
+            # when both are reported again.
+            for previous in exact_matches:
                 candidates.setdefault(previous["finding_id"], "anchor")
+            if not candidates:
+                for previous in near_matches:
+                    candidates.setdefault(previous["finding_id"], "anchor")
         if not candidates:
             continue
         if len(candidates) > 1:

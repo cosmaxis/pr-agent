@@ -1255,24 +1255,47 @@ class PRReviewer:
         markdown_text = base_text
         keep_canonical = False
         if state_result is not None:
+            new_text = None
             try:
-                markdown_text = self._append_review_state_with_footer(base_text, state_result.state)
-                self._review_state_result = state_result
-                keep_canonical = True
+                candidate = self._append_review_state_with_footer(base_text, state_result.state)
             except ValueError as error:
-                self._review_state_result = None
                 get_logger().warning(
                     f"No-source review state did not fit the provider comment limit: {error}"
                 )
+            else:
+                if base_text in candidate:
+                    new_text = candidate
+                else:
+                    get_logger().warning(
+                        "No-source review state would truncate the review notice; trying the "
+                        "previous state marker instead"
+                    )
+            if new_text is not None:
+                markdown_text = new_text
+                self._review_state_result = state_result
+                keep_canonical = True
+            else:
+                self._review_state_result = None
                 if previous_state is not None:
+                    previous_text = None
                     try:
-                        markdown_text = self._append_review_state_with_footer(base_text, previous_state)
-                        keep_canonical = True
+                        candidate = self._append_review_state_with_footer(base_text, previous_state)
                     except ValueError as previous_error:
                         get_logger().warning(
                             f"Previous no-source review state also did not fit the provider comment "
                             f"limit; leaving the canonical review untouched: {previous_error}"
                         )
+                    else:
+                        if base_text in candidate:
+                            previous_text = candidate
+                        else:
+                            get_logger().warning(
+                                "Previous review state would truncate the no-source notice; "
+                                "publishing a standalone notice instead"
+                            )
+                    if previous_text is not None:
+                        markdown_text = previous_text
+                        keep_canonical = True
         if not get_settings().config.publish_output:
             return True
         self._review_output_touched = True
