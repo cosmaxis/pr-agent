@@ -413,6 +413,9 @@ class PRReviewer:
         self.partial_files_list = []
         self.prediction = None
         self._review_state_result = None
+        self._review_state_checked = False
+        self._review_state_required = False
+        self._review_state_incomplete = False
         self._review_state_blocked = False
         self._review_state_block_reason = None
         self._review_finding_previous_state = None
@@ -1697,12 +1700,16 @@ class PRReviewer:
 
     def _prepare_review_finding_state(self, data: dict, diff_files=None) -> None:
         self._review_state_result = None
+        self._review_state_checked = False
+        self._review_state_required = False
+        self._review_state_incomplete = False
         self._review_state_blocked = False
         self._review_state_block_reason = None
         self._review_finding_previous_state = None
         self._review_state_preserved = False
         if not self._review_finding_state_enabled():
             return
+        self._review_state_required = True
         if not isinstance(data.get("review"), dict):
             self._review_state_blocked = True
             self._review_state_block_reason = _STATE_BLOCK_REVIEW_DATA
@@ -1738,6 +1745,8 @@ class PRReviewer:
                     head_sha=self._review_head_sha(),
                     run_id=self._review_run_id(),
                 )
+                self._review_state_checked = True
+                self._review_state_incomplete = bool(self._review_state_result.incomplete)
             return
         try:
             max_findings = int(get_settings().pr_reviewer.num_max_findings)
@@ -1792,6 +1801,8 @@ class PRReviewer:
             verified_same_head=verified_same_head,
             same_head_evidence=same_head_evidence,
         )
+        self._review_state_checked = True
+        self._review_state_incomplete = bool(result.incomplete)
         if parsed.state is not None or result.changed:
             self._review_state_result = result
 
@@ -2476,6 +2487,20 @@ class PRReviewer:
         if risk_checks and (risk_checks.get("has_findings") or risk_checks.get("approved_sensitive_paths")):
             data["review"] = {"risk_checks": risk_checks, **data["review"]}
 
+        if self._prepare_cancelled():
+            _write_action_output()
+            return ""
+        # Reconcile finding state before the verdict: the published recommendation and its
+        # checks, the status check and the approval gate must all read the same final state.
+        self._prepare_review_finding_state(data, diff_files=diff_files)
+        finding_state_blocked = bool(getattr(self, "_review_state_blocked", False)) or (
+            bool(getattr(self, "_review_state_required", False))
+            and not bool(getattr(self, "_review_state_checked", False))
+        )
+        finding_state_incomplete = bool(getattr(self, "_review_state_incomplete", False)) or bool(
+            getattr(getattr(self, "_review_state_result", None), "incomplete", False)
+        )
+
         if require_merge_recommendation:
             if self._prepare_cancelled():
                 _write_action_output()
@@ -2486,6 +2511,8 @@ class PRReviewer:
                 model_recommendation=data["review"].get("merge_recommendation"),
                 model_risk_level=data["review"].get("risk_level"),
                 risk_checks=risk_checks,
+                finding_state_blocked=finding_state_blocked,
+                finding_state_incomplete=finding_state_incomplete,
             )
             self._merge_recommendation_status = verdict["recommendation"]
             data["review"] = _with_merge_verdict(data["review"], verdict)
@@ -2527,7 +2554,6 @@ class PRReviewer:
 
         if self._prepare_cancelled():
             return ""
-        self._prepare_review_finding_state(data, diff_files=diff_files)
         # Inline publication returns a pruned copy; the external sinks get the complete review, as /improve's do.
         complete_data = data
         if self._prepare_cancelled():
@@ -2645,6 +2671,25 @@ class PRReviewer:
                         f"Persistent review state did not fit the provider comment limit; "
                         f"publishing the review without advancing state: {error}"
                     )
+                    if self._merge_recommendation_status == "no_concerns_found":
+                        # The state that supported the clean verdict could not be written:
+                        # hold the published verdict and every approval decision at needs_review.
+                        self._merge_recommendation_status = "needs_review"
+                        markdown_text = (markdown_text or "") + (
+                            "\n\n⚠️ **Review finding state could not be updated safely; "
+                            "the merge recommendation is held at `needs_review`.**"
+                        )
+                        for review_data in (data, complete_data if complete_data is not data else None):
+                            if not isinstance(review_data, dict) or not isinstance(review_data.get("review"), dict):
+                                continue
+                            review_data["review"]["merge_recommendation"] = "needs_review"
+                            checks = review_data["review"].get("merge_recommendation_checks")
+                            if isinstance(checks, list):
+                                checks.append({
+                                    "name": "Review finding state",
+                                    "passed": False,
+                                    "detail": "could not be updated safely",
+                                })
                     if previous_state is not None:
                         try:
                             markdown_text = self._append_review_state_with_footer(markdown_text or "", previous_state)
@@ -3150,6 +3195,15 @@ class PRReviewer:
         if not _as_bool_setting(settings.pr_reviewer.get("require_merge_recommendation", False)):
             get_logger().warning("enable_auto_approval needs pr_reviewer.require_merge_recommendation; not approving")
         model_recommendation, model_risk_level = getattr(self, "_approval_model_fields", (None, None))
+        state_result = getattr(self, "_review_state_result", None)
+        state_blocked = bool(getattr(self, "_review_state_blocked", False))
+        if not state_blocked and getattr(self, "_review_state_required", False):
+            if not getattr(self, "_review_state_checked", False):
+                # Reconciliation was required but no final result exists: never default to approval.
+                state_blocked = True
+        incomplete_finding_state = bool(getattr(self, "_review_state_incomplete", False)) or bool(
+            getattr(state_result, "incomplete", False)
+        )
         allowed, reason = approval_allowed(
             review_completed=review_completed,
             verdict=getattr(self, "_merge_recommendation_status", None),
@@ -3161,7 +3215,8 @@ class PRReviewer:
             + getattr(self, "_approval_unread_file_count", 0),
             failed_chunk_count=getattr(self, "review_failed_chunk_count", 0),
             partial_review_error=partial_review_error,
-            state_blocked=getattr(self, "_review_state_blocked", False),
+            state_blocked=state_blocked,
+            incomplete_finding_state=incomplete_finding_state,
         )
         bot_display_name = get_bot_display_name()
         if allowed:
