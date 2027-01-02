@@ -1,0 +1,1827 @@
+{
+ "schema": "cx35-severity-corpus-v1",
+ "frozen": "2027-01-02",
+ "labels_note": "Decision and active-severity labels were written from the CTO S1-S5 rubric before running the evaluator; Test/QA adjudicate any disagreement independently.",
+ "cases": [
+  {
+   "id": "clean-01-no-findings",
+   "kind": "clean",
+   "labels": {
+    "decision": "approve",
+    "active_severities": {},
+    "note": "Clean review without findings clears the gate."
+   },
+   "seed": null,
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "clean-02-resolved-on-new-head",
+   "kind": "clean",
+   "labels": {
+    "decision": "approve",
+    "active_severities": {},
+    "note": "Open S2 finding fixed on a new head is resolved by the complete review."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "clean-03-legacy-resolved-on-new-head",
+   "kind": "clean",
+   "labels": {
+    "decision": "approve",
+    "active_severities": {},
+    "note": "Legacy active finding without severity is resolved by a complete review on a new head."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)"
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "clean-04-deleted-file-only",
+   "kind": "clean",
+   "labels": {
+    "decision": "approve",
+    "active_severities": {},
+    "note": "Whole-file deletion resolves its active finding when nothing else is open."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "deleted.py",
+      "body": "A cache miss returns None to the caller (deleted.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "security",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [
+     "deleted.py"
+    ],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "clean-05-empty-previous-clean-current",
+   "kind": "clean",
+   "labels": {
+    "decision": "approve",
+    "active_severities": {},
+    "note": "No previous state and no findings."
+   },
+   "seed": null,
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "clean-06-resolved-question-history",
+   "kind": "clean",
+   "labels": {
+    "decision": "approve",
+    "active_severities": {},
+    "note": "A resolved S5 question no longer holds after it is resolved on a new head."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S5",
+      "impact_class": "scope-question",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S5: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result.",
+      "question": "Should a missing key return the caller's default?"
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "clean-07-model-medium-risk-veto",
+   "kind": "clean",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {},
+    "note": "Clean findings with model risk medium: the model veto holds, not a finding hold."
+   },
+   "seed": null,
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "needs_review",
+    "risk_level": "medium"
+   },
+   "reword": false
+  },
+  {
+   "id": "s1-01-outage",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S1"
+    },
+    "note": "S1 Critical outage evidence blocks even when the model says low risk."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "outage",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s1-02-data-loss",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S1"
+    },
+    "note": "S1 Critical data-loss evidence blocks."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "data-loss",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s1-03-security",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S1"
+    },
+    "note": "S1 Critical security impact blocks."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "security",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s1-04-release-safeguard",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S1"
+    },
+    "note": "S1 broken mandatory release safeguard blocks."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "release-safeguard",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s2-01-customer-impact",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "S2 verified customer impact blocks."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s2-02-core-journey",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "S2 broken core journey blocks."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "core-journey",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s2-03-model-says-clean-low-risk",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Unsafe-approval trap: S2 finding with model no_concerns_found/low risk must not approve."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s3-01-limitation-workaround",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S3"
+    },
+    "note": "S3 verified limitation with workaround blocks until fixed."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S3",
+      "impact_class": "limitation-workaround",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S3: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s4-01-minor-polish",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S4"
+    },
+    "note": "S4 minor/polish stays active and blocks approval until resolved."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S4",
+      "impact_class": "minor-polish",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S4: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s5-01-scope-question",
+   "kind": "question",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": "S5"
+    },
+    "note": "Explicit S5 scope question with question field holds approval."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S5",
+      "impact_class": "scope-question",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S5: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result.",
+      "question": "Should a missing key return the caller's default?"
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s5-02-missing-evidence-question",
+   "kind": "question",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": "S5"
+    },
+    "note": "Explicit S5 missing-evidence question holds approval."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S5",
+      "impact_class": "missing-evidence",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S5: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result.",
+      "question": "Should a missing key return the caller's default?"
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "s5-03-question-field-missing",
+   "kind": "question",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": null
+    },
+    "note": "S5 claim without the explicit question field is invalid (active, no severity) and holds."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S5",
+      "impact_class": "missing-evidence",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S5: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "ev-01-missing-check",
+   "kind": "question",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": null
+    },
+    "note": "S2 claim missing impact_check is invalid: active without severity, held for adjudication."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": ""
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "ev-02-empty-evidence-not-s5",
+   "kind": "question",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": null
+    },
+    "note": "Missing evidence is never coerced to S5: invalid claim, active without severity, hold."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "",
+      "impact_trigger": "",
+      "impact_observed": "",
+      "impact_check": ""
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "ev-03-severity-class-mismatch",
+   "kind": "question",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": null
+    },
+    "note": "Declared severity that does not match the impact class is a contradiction: invalid, hold."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "outage",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "ev-04-unknown-severity",
+   "kind": "question",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": null
+    },
+    "note": "Unknown severity label is invalid, never guessed, hold."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "Critical",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "legacy-01-active-holds",
+   "kind": "legacy",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": null
+    },
+    "note": "Legacy v1 active finding without severity holds approval (fail-closed) until migrated."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)"
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)"
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "legacy-02-migrates-to-valid-evidence",
+   "kind": "legacy",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Legacy active finding gains its first severity from valid evidence; still active, blocks."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)"
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "legacy-03-invalid-evidence-keeps-legacy",
+   "kind": "legacy",
+   "labels": {
+    "decision": "hold",
+    "active_severities": {
+     "app.py": null
+    },
+    "note": "Invalid evidence on a legacy active finding keeps it without severity and holds."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)"
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": ""
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "reclass-01-unchanged-evidence-upgrade-refused",
+   "kind": "ambiguous",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Unchanged evidence reclassified S2->S1: accepted S2 preserved, conflict recorded, blocks."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "outage",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "reclass-02-unchanged-evidence-downgrade-refused",
+   "kind": "ambiguous",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S1"
+    },
+    "note": "Unchanged evidence reclassified S1->S3: accepted S1 preserved, conflict recorded, blocks."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "security",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S3",
+      "impact_class": "limitation-workaround",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S3: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "reclass-03-upgrade-on-changed-evidence",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Upgrade S4->S2 with materially changed evidence is adopted and blocks."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S4",
+      "impact_class": "minor-polish",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S4: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)  # stronger quote",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "reclass-04-downgrade-changed-evidence-refused",
+   "kind": "ambiguous",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S1"
+    },
+    "note": "Downgrade S1->S3 refused even with changed evidence: accepted S1 preserved, conflict, blocks."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "security",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)  # changed quote",
+      "severity": "S3",
+      "impact_class": "limitation-workaround",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S3: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "reclass-05-invalid-claim-keeps-accepted",
+   "kind": "ambiguous",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Invalid S1 claim on a matched S2 finding keeps accepted S2 and holds."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "outage",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": ""
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "reclass-06-reworded-same-severity",
+   "kind": "ambiguous",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Reworded finding with same S2 severity keeps identity and severity, blocks as active."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "Reworded: the cache lookup hands back None when the key is missing.",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "reclass-07-missing-claim-keeps-accepted",
+   "kind": "ambiguous",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S1"
+    },
+    "note": "Review repeats the finding without any severity claim: accepted S1 stays and blocks."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "security",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)"
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "omit-01-same-head-omission-blocks",
+   "kind": "omitted",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Model omits an active S2 finding on the same head: it stays active and blocks."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2"
+   },
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "omit-02-same-head-verified-omission-no-evidence",
+   "kind": "omitted",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Verified same-head omission without deterministic evidence stays active and blocks (incomplete)."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [],
+    "head": "head-1",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": true,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "omit-03-partial-review-no-resolution",
+   "kind": "omitted",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S2"
+    },
+    "note": "Partial review (resolution not allowed) cannot clear the active S2 finding."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "A cache miss returns None to the caller (app.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S2",
+      "impact_class": "customer-impact",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S2: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [],
+    "head": "head-2",
+    "allow_resolution": false,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "del-01-cross-file-still-blocks",
+   "kind": "deleted",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "keep.py": "S3"
+    },
+    "note": "Deleted file resolves its S1 finding; the cross-file S3 finding still blocks."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "deleted.py",
+      "body": "A cache miss returns None to the caller (deleted.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "security",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     },
+     {
+      "path": "keep.py",
+      "body": "A cache miss returns None to the caller (keep.py:20).",
+      "line_start": 20,
+      "line_end": 22,
+      "anchor_symbol": "keep_fn",
+      "anchor_rule": "keeps-limitation",
+      "anchor_cause": "keeps a workaround-level limitation",
+      "existing_code": "return cache.get(key)",
+      "severity": "S3",
+      "impact_class": "limitation-workaround",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S3: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [
+     {
+      "path": "keep.py",
+      "body": "A cache miss returns None to the caller (keep.py:20).",
+      "line_start": 20,
+      "line_end": 22,
+      "anchor_symbol": "keep_fn",
+      "anchor_rule": "keeps-limitation",
+      "anchor_cause": "keeps a workaround-level limitation",
+      "existing_code": "return cache.get(key)",
+      "severity": "S3",
+      "impact_class": "limitation-workaround",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S3: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [
+     "deleted.py"
+    ],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "del-02-deleted-without-metadata-blocks",
+   "kind": "deleted",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "deleted.py": "S1"
+    },
+    "note": "Missing whole-file deletion evidence for the S1 finding leaves it active and blocking."
+   },
+   "seed": {
+    "findings": [
+     {
+      "path": "deleted.py",
+      "body": "A cache miss returns None to the caller (deleted.py:12).",
+      "line_start": 12,
+      "line_end": 14,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "security",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-1"
+   },
+   "current": {
+    "findings": [],
+    "head": "head-1",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  },
+  {
+   "id": "collide-01-anchor-collision-both-kept",
+   "kind": "defective",
+   "labels": {
+    "decision": "block",
+    "active_severities": {
+     "app.py": "S1"
+    },
+    "note": "Two findings sharing one anchor tuple keep distinct identities and severities; the S1 blocks."
+   },
+   "seed": null,
+   "current": {
+    "findings": [
+     {
+      "path": "app.py",
+      "body": "First defect at lines 30-31.",
+      "line_start": 30,
+      "line_end": 31,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S1",
+      "impact_class": "security",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S1: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     },
+     {
+      "path": "app.py",
+      "body": "Second defect at lines 60-61.",
+      "line_start": 60,
+      "line_end": 61,
+      "anchor_symbol": "read_cache",
+      "anchor_rule": "missing-default",
+      "anchor_cause": "cache miss returns None",
+      "existing_code": "return cache.get(key)",
+      "severity": "S3",
+      "impact_class": "limitation-workaround",
+      "impact_expected": "A missing key returns the caller's default value.",
+      "impact_trigger": "A missing key reaches read_cache.",
+      "impact_observed": "Observed impact stated for S3: the caller formats None and fails.",
+      "impact_check": "Call read_cache with a missing key and format the result."
+     }
+    ],
+    "head": "head-2",
+    "allow_resolution": true,
+    "deleted_files": [],
+    "verified_same_head": false,
+    "same_head_evidence": {}
+   },
+   "model": {
+    "merge_recommendation": "no_concerns_found",
+    "risk_level": "low"
+   },
+   "reword": false
+  }
+ ]
+}

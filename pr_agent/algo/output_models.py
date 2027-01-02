@@ -27,6 +27,13 @@ class KeyIssuesComponentLink(BaseModel):
     anchor_symbol: str | None = None
     anchor_rule: str | None = None
     anchor_cause: str | None = None
+    severity: Literal["S1", "S2", "S3", "S4", "S5"] | None = None
+    impact_class: str | None = None
+    impact_expected: str | None = None
+    impact_trigger: str | None = None
+    impact_observed: str | None = None
+    impact_check: str | None = None
+    question: str | None = None
 
 
 class TodoSection(BaseModel):

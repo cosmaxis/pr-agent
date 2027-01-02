@@ -28,6 +28,13 @@ class Finding:
     anchor_symbol: str | None = None
     anchor_rule: str | None = None
     anchor_cause: str | None = None
+    severity: str | None = None
+    impact_class: str | None = None
+    impact_expected: str | None = None
+    impact_trigger: str | None = None
+    impact_observed: str | None = None
+    impact_check: str | None = None
+    question: str | None = None
 
     @property
     def rendered_body(self) -> str:
@@ -54,6 +61,7 @@ class Finding:
         confidence = issue.get("confidence")
         if isinstance(confidence, bool) or not isinstance(confidence, int):
             confidence = None
+        severity = issue.get("severity")
         existing_code = issue.get("existing_code")
         improved_code = issue.get("improved_code")
 
@@ -75,6 +83,13 @@ class Finding:
             anchor_symbol=_text("anchor_symbol"),
             anchor_rule=_text("anchor_rule"),
             anchor_cause=_text("anchor_cause"),
+            severity=severity if isinstance(severity, str) and severity.strip() else None,
+            impact_class=_text("impact_class"),
+            impact_expected=_text("impact_expected"),
+            impact_trigger=_text("impact_trigger"),
+            impact_observed=_text("impact_observed"),
+            impact_check=_text("impact_check"),
+            question=_text("question"),
         )
 
 

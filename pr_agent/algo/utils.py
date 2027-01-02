@@ -31,6 +31,7 @@ from yaml.tokens import (
 
 import pr_agent.algo.comment_identity as _ci
 from pr_agent.algo.deterministic_risk import render_risk_checks
+from pr_agent.algo.finding_severity import EVIDENCE_RECORD_FIELDS, assess_issue, impact_evidence_lines
 from pr_agent.algo.git_patch_processing import (
     NO_NEWLINE_AT_EOF_MARKER,
     extract_hunk_headers,
@@ -214,6 +215,21 @@ def get_min_finding_confidence() -> float:
     except (TypeError, ValueError):
         return 0
     return threshold if 0 < threshold <= 10 else 0
+
+
+def _issue_severity_claim_present(issue: dict) -> bool:
+    return any(
+        key in issue and issue.get(key) not in (None, "", [])
+        for key in ("severity", "impact_class", *EVIDENCE_RECORD_FIELDS)
+    )
+
+
+def _render_issue_impact_evidence(content: str, issue: dict, severity) -> str:
+    """Append the finding's impact evidence (or S5 question) below its description."""
+    lines = impact_evidence_lines(issue, severity)
+    if not lines:
+        return content
+    return f"{content}\n\n" + "  \n".join(lines)
 
 
 def convert_to_markdown_v2(output_data: dict,
@@ -498,6 +514,12 @@ def convert_to_markdown_v2(output_data: dict,
                         if issue_header.lower() == 'possible bug':
                             issue_header = t('review.possible_issue')  # Make the header less frightening
                         issue_content = issue.get('issue_content', '').strip()
+                        severity = assess_issue(issue)
+                        if severity.valid:
+                            issue_header = f"{issue_header} [{severity.label}]"
+                            issue_content = _render_issue_impact_evidence(issue_content, issue, severity)
+                        elif _issue_severity_claim_present(issue):
+                            issue_header = f"{issue_header} [severity unverified]"
                         confidence = finding_confidence(issue) if get_min_finding_confidence() > 0 else None
                         if confidence is not None:
                             issue_header = f"{issue_header} (confidence: {confidence:g})"

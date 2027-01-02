@@ -11,6 +11,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from pr_agent.algo.finding_severity import (
+    EVIDENCE_RECORD_FIELDS,
+    SEVERITIES,
+    assess_finding,
+    compare_severity,
+)
 from pr_agent.algo.findings import Finding
 from pr_agent.algo.i18n import t
 from pr_agent.algo.inline_comment_dedup import key_issue_fingerprint
@@ -49,6 +55,13 @@ class ReconciliationResult:
     # Findings left ACTIVE because same-head verification had no positive evidence.
     unverified_ids: tuple[str, ...] = ()
     incomplete: bool = False
+    # Severity evolution across runs: legacy records that gained a severity, valid upgrades,
+    # refused severity claims (unchanged/downgraded evidence) and invalid claims. Conflicts
+    # and invalid claims hold the run for adjudication.
+    severity_migrated_ids: tuple[str, ...] = ()
+    severity_upgraded_ids: tuple[str, ...] = ()
+    severity_conflict_ids: tuple[str, ...] = ()
+    severity_invalid_ids: tuple[str, ...] = ()
 
 
 def _timestamp(value: str | None) -> str:
@@ -67,6 +80,11 @@ SAME_HEAD_ABSENCE_EVIDENCE_CODES = frozenset({
 })
 MAX_ANCHOR_SYMBOL_CHARS = 200
 MAX_EXISTING_CODE_CHARS = 4000
+MAX_SEVERITY_OBSERVATIONS = 10
+MAX_OBSERVATION_TEXT_CHARS = 120
+# Per-finding record keys that carry the severity claim and its impact evidence.
+_SEVERITY_RECORD_KEYS = ("severity", "impact_class", *EVIDENCE_RECORD_FIELDS)
+_OBSERVATION_DISPOSITIONS = frozenset({"migrated", "upgrade", "conflict"})
 
 
 def _normalize_anchor_text(value: object) -> str:
@@ -101,6 +119,39 @@ def _anchor_fingerprint(path: str, anchors: Mapping[str, str]) -> str | None:
         anchors.get("anchor_cause", ""),
     )
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def _finding_claim_fields(finding: Finding | Mapping[str, Any]) -> dict[str, str]:
+    """Return the raw severity/evidence claim values a finding carries, as written."""
+    claims = {}
+    for key in _SEVERITY_RECORD_KEYS:
+        raw = getattr(finding, key, None) if isinstance(finding, Finding) else finding.get(key)
+        if isinstance(raw, str) and raw.strip():
+            claims[key] = raw.strip()
+    return claims
+
+
+def _severity_record_fields(record: Mapping[str, Any],
+                            claims: Mapping[str, str]) -> dict[str, Any]:
+    """Return the validated severity fields to store for a finding (empty when invalid).
+
+    The claim is validated against the normalized record (cleaned path, anchors, lines) so
+    the stored evidence fingerprint matches what state validation recomputes later.
+    """
+    source = {**record, **claims}
+    assessment = assess_finding(source)
+    if not assessment.valid:
+        return {}
+    fields: dict[str, Any] = {
+        "severity": assessment.severity,
+        "impact_class": assessment.impact_class,
+        "severity_evidence_hash": assessment.evidence_hash,
+    }
+    for key in EVIDENCE_RECORD_FIELDS:
+        value = source.get(key)
+        if isinstance(value, str) and value.strip():
+            fields[key] = value.strip()
+    return fields
 
 
 def normalize_finding(finding: Finding | Mapping[str, Any]) -> dict[str, Any] | None:
@@ -153,6 +204,9 @@ def normalize_finding(finding: Finding | Mapping[str, Any]) -> dict[str, Any] | 
         normalized["line_start"] = start
     if end is not None:
         normalized["line_end"] = end
+    # Only a valid S1-S5 claim with complete evidence is stored; an invalid or missing claim
+    # leaves the record without a severity so the gate holds it for adjudication.
+    normalized.update(_severity_record_fields(normalized, _finding_claim_fields(finding)))
     return normalized
 
 
@@ -189,6 +243,52 @@ def normalize_findings(findings: Iterable[Finding | Mapping[str, Any]]) -> list[
     return [by_id[finding_id] for finding_id in sorted(by_id)]
 
 
+def _valid_observations(value: Any) -> bool:
+    if not isinstance(value, list) or len(value) > MAX_SEVERITY_OBSERVATIONS:
+        return False
+    for item in value:
+        if not isinstance(item, dict):
+            return False
+        if item.get("disposition") not in _OBSERVATION_DISPOSITIONS:
+            return False
+        if not isinstance(item.get("observed_at"), str) or not item["observed_at"]:
+            return False
+        for key, raw in item.items():
+            if not isinstance(key, str) or not isinstance(raw, str) or not raw:
+                return False
+            if len(raw) > MAX_OBSERVATION_TEXT_CHARS:
+                return False
+    return True
+
+
+def _append_severity_observation(record: dict[str, Any], *, disposition: str, timestamp: str,
+                                 severity: Any = None, impact_class: Any = None,
+                                 evidence_hash: Any = None, head_sha: Any = None,
+                                 problems: Iterable[str] = ()) -> None:
+    """Record one differing or accepted severity observation on the finding, capped.
+
+    Observations are kept for adjudication: a refused downgrade or a reclassification of
+    unchanged evidence never overwrites the accepted severity, but the model's claim is
+    preserved next to it.
+    """
+    observations = record.get("severity_observations")
+    if not isinstance(observations, list):
+        observations = []
+    observation = {"disposition": disposition, "observed_at": timestamp}
+    candidates = {
+        "severity": severity,
+        "impact_class": impact_class,
+        "evidence_hash": evidence_hash,
+        "head_sha": head_sha,
+        "problems": ",".join(str(problem) for problem in problems),
+    }
+    for key, value in candidates.items():
+        if isinstance(value, str) and value.strip():
+            observation[key] = value.strip()[:MAX_OBSERVATION_TEXT_CHARS]
+    observations.append(observation)
+    record["severity_observations"] = observations[-MAX_SEVERITY_OBSERVATIONS:]
+
+
 def _is_valid_state(state: Any) -> bool:
     if not isinstance(state, dict):
         return False
@@ -213,9 +313,20 @@ def _is_valid_state(state: Any) -> bool:
             if not isinstance(finding.get(key), str) or not finding[key]:
                 return False
         for key in ("legacy_finding_id", "anchor_base_id", *ANCHOR_FIELDS, "existing_code",
-                    "resolution_evidence"):
+                    "resolution_evidence", "severity_evidence_hash"):
             if key in finding and (not isinstance(finding[key], str) or not finding[key]):
                 return False
+        if any(key in finding for key in _SEVERITY_RECORD_KEYS):
+            # A stored severity claim must be valid and match its recomputed evidence hash.
+            # Legacy records without a severity claim stay readable (v1 compatibility).
+            assessment = assess_finding(finding)
+            if not assessment.valid or finding.get("severity") != assessment.severity:
+                return False
+            if finding.get("severity_evidence_hash") != assessment.evidence_hash:
+                return False
+        observations = finding.get("severity_observations")
+        if observations is not None and not _valid_observations(observations):
+            return False
         anchors = _record_anchor_values(finding)
         if anchors:
             anchor_id = _anchor_fingerprint(str(finding["path"]), anchors)
@@ -527,6 +638,119 @@ def _has_reopen_evidence(previous: Mapping[str, Any], head_sha: object, previous
     return bool(basis) and basis != current
 
 
+def _current_claims(raw_findings: list[Finding | Mapping[str, Any]],
+                    current: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """Map each normalized current finding id to the raw severity claim it was reported with."""
+    current_ids = {finding["finding_id"] for finding in current}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for finding in current:
+        base_id = finding.get("anchor_base_id") or finding["finding_id"]
+        groups.setdefault(base_id, []).append(finding)
+    claims_by_id: dict[str, dict[str, str]] = {}
+    for raw in raw_findings:
+        normalized = normalize_finding(raw)
+        if normalized is None:
+            continue
+        claims = _finding_claim_fields(raw)
+        if not claims:
+            continue
+        finding_id = normalized["finding_id"]
+        group = groups.get(finding_id)
+        if group and len(group) > 1:
+            match = next((item for item in group
+                          if item.get("line_start") == normalized.get("line_start")
+                          and item.get("line_end") == normalized.get("line_end")), None)
+            if match is None:
+                continue
+            finding_id = match["finding_id"]
+        elif finding_id not in current_ids:
+            continue
+        claims_by_id.setdefault(finding_id, claims)
+    return claims_by_id
+
+
+def _restore_previous_severity(record: dict[str, Any], previous: Mapping[str, Any]) -> None:
+    for key in (*_SEVERITY_RECORD_KEYS, "severity_evidence_hash"):
+        if key in previous:
+            record[key] = previous[key]
+        else:
+            record.pop(key, None)
+
+
+def _apply_severity_transition(
+    record: dict[str, Any],
+    current_finding: Mapping[str, Any],
+    previous: Mapping[str, Any] | None,
+    claims: Mapping[str, str] | None,
+    *,
+    timestamp: str,
+    head_sha: str,
+) -> str | None:
+    """Apply the S1-S5 stability rules after current finding fields were merged into record.
+
+    Returns 'migrated', 'upgrade', 'conflict', 'invalid', or None. The accepted severity is
+    only ever raised on materially different (re-fingerprinted) evidence; a downgrade or a
+    reclassification of unchanged evidence keeps the accepted severity, records the claim and
+    holds the run for adjudication.
+    """
+    claim_values = claims or {}
+    has_claim = bool(claims)
+    # Assess the claim as reported (the normalized finding only keeps a valid claim).
+    assessment = assess_finding({**current_finding, **claim_values} if has_claim else current_finding)
+    if previous is None:
+        if assessment.valid or not has_claim:
+            return None
+        _append_severity_observation(
+            record, disposition="conflict", timestamp=timestamp,
+            severity=claim_values.get("severity"), impact_class=claim_values.get("impact_class"),
+            head_sha=head_sha, problems=assessment.problems,
+        )
+        return "invalid"
+    previous_severity = previous.get("severity")
+    valid_previous = (
+        previous_severity
+        if previous_severity in SEVERITIES and assess_finding(previous).valid
+        else None
+    )
+    if not assessment.valid:
+        if not has_claim:
+            # The review repeated the finding without a severity claim (legacy-style input):
+            # a previously accepted severity stays, a legacy record stays without one.
+            return None
+        _restore_previous_severity(record, previous)
+        _append_severity_observation(
+            record, disposition="conflict", timestamp=timestamp,
+            severity=claim_values.get("severity"), impact_class=claim_values.get("impact_class"),
+            head_sha=head_sha, problems=assessment.problems,
+        )
+        return "invalid"
+    if valid_previous is None:
+        _append_severity_observation(
+            record, disposition="migrated", timestamp=timestamp,
+            severity=assessment.severity, impact_class=assessment.impact_class,
+            evidence_hash=assessment.evidence_hash, head_sha=head_sha,
+        )
+        return "migrated"
+    direction = compare_severity(valid_previous, assessment.severity)
+    if direction == "same":
+        return None
+    previous_hash = previous.get("severity_evidence_hash")
+    if direction == "upgrade" and previous_hash and assessment.evidence_hash != previous_hash:
+        _append_severity_observation(
+            record, disposition="upgrade", timestamp=timestamp,
+            severity=assessment.severity, impact_class=assessment.impact_class,
+            evidence_hash=assessment.evidence_hash, head_sha=head_sha,
+        )
+        return "upgrade"
+    _restore_previous_severity(record, previous)
+    _append_severity_observation(
+        record, disposition="conflict", timestamp=timestamp,
+        severity=assessment.severity, impact_class=assessment.impact_class,
+        evidence_hash=assessment.evidence_hash, head_sha=head_sha,
+    )
+    return "conflict"
+
+
 def reconcile_review_findings(
     previous_state: Mapping[str, Any] | None,
     current_findings: Iterable[Finding | Mapping[str, Any]],
@@ -551,7 +775,9 @@ def reconcile_review_findings(
     are reported and block resolution for the run instead of being merged or dropped.
     """
     now = _timestamp(timestamp)
-    current = normalize_findings(current_findings)
+    raw_current = list(current_findings or ())
+    current = normalize_findings(raw_current)
+    claims_by_id = _current_claims(raw_current, current)
     previous_findings = list((previous_state or {}).get("findings", []))
     previous_last_run = (previous_state or {}).get("last_run", {})
     previous_head_sha = (
@@ -584,6 +810,10 @@ def reconcile_review_findings(
     reconciled: dict[str, dict[str, Any]] = {}
     resolved_ids: list[str] = []
     reopened_ids: list[str] = []
+    severity_migrated_ids: list[str] = []
+    severity_upgraded_ids: list[str] = []
+    severity_conflict_ids: list[str] = []
+    severity_invalid_ids: list[str] = []
     changed = previous_state is None and bool(current)
     handled_previous_ids = {previous["finding_id"] for previous in matches.values()}
 
@@ -629,8 +859,20 @@ def reconcile_review_findings(
                 record["reopened_at"] = now
                 record["reopened_count"] = int(record.get("reopened_count", 0)) + 1
                 reopened_ids.append(finding_id)
-            if record != previous:
-                changed = True
+        outcome = _apply_severity_transition(
+            record, current_finding, previous, claims_by_id.get(finding_id),
+            timestamp=now, head_sha=head_sha,
+        )
+        if outcome == "migrated":
+            severity_migrated_ids.append(finding_id)
+        elif outcome == "upgrade":
+            severity_upgraded_ids.append(finding_id)
+        elif outcome == "conflict":
+            severity_conflict_ids.append(finding_id)
+        elif outcome == "invalid":
+            severity_invalid_ids.append(finding_id)
+        if previous is not None and record != previous:
+            changed = True
         if head_sha:
             record["last_seen_head_sha"] = head_sha
         reconciled[record["finding_id"]] = record
@@ -676,7 +918,12 @@ def reconcile_review_findings(
                 changed = True
         reconciled[finding_id] = record
 
-    incomplete = bool(ambiguous_ids) or bool(unverified_ids)
+    incomplete = (
+        bool(ambiguous_ids)
+        or bool(unverified_ids)
+        or bool(severity_conflict_ids)
+        or bool(severity_invalid_ids)
+    )
     excluded = sorted({str(path) for path in (excluded_files or []) if path})
     complete = bool(allow_resolution) and not incomplete
     last_run = {
@@ -691,6 +938,10 @@ def reconcile_review_findings(
         last_run["ambiguous_matches"] = sorted(ambiguous_ids)
     if unverified_ids:
         last_run["same_head_unverified"] = sorted(unverified_ids)
+    if severity_conflict_ids:
+        last_run["severity_conflicts"] = sorted(severity_conflict_ids)
+    if severity_invalid_ids:
+        last_run["severity_invalid"] = sorted(severity_invalid_ids)
     state = {
         "schema_version": STATE_SCHEMA_VERSION,
         "findings": _retained_findings(reconciled.values(), max_resolved_findings),
@@ -709,6 +960,10 @@ def reconcile_review_findings(
         migrated_ids=tuple(sorted(migrated)),
         unverified_ids=tuple(sorted(unverified_ids)),
         incomplete=incomplete,
+        severity_migrated_ids=tuple(sorted(severity_migrated_ids)),
+        severity_upgraded_ids=tuple(sorted(severity_upgraded_ids)),
+        severity_conflict_ids=tuple(sorted(severity_conflict_ids)),
+        severity_invalid_ids=tuple(sorted(severity_invalid_ids)),
     )
 
 

@@ -31,6 +31,7 @@ from pr_agent.algo.comment_identity import (
     render_hidden_marker,
 )
 from pr_agent.algo.deterministic_risk import build_risk_checks
+from pr_agent.algo.finding_severity import assess_object, evaluate_finding_gate, impact_evidence_lines
 from pr_agent.algo.findings import Finding
 from pr_agent.algo.git_patch_processing import quote_diff_filename, split_diff_lines
 from pr_agent.algo.i18n import t
@@ -47,7 +48,7 @@ from pr_agent.algo.inline_comment_dedup import (
 )
 from pr_agent.algo.language_handler import filter_bad_extensions
 from pr_agent.algo.markdown_span import _markdown_code_span
-from pr_agent.algo.merge_verdict import compute_merge_verdict
+from pr_agent.algo.merge_verdict import apply_finding_gate, compute_merge_verdict
 from pr_agent.algo.output_models import (
     PRReview,
     finding_confidence,
@@ -418,6 +419,7 @@ class PRReviewer:
         self._review_state_incomplete = False
         self._review_state_blocked = False
         self._review_state_block_reason = None
+        self._review_state_gate = None
         self._review_finding_previous_state = None
         self._review_state_preserved = False
         self._pending_sink_output = None
@@ -1705,6 +1707,7 @@ class PRReviewer:
         self._review_state_incomplete = False
         self._review_state_blocked = False
         self._review_state_block_reason = None
+        self._review_state_gate = None
         self._review_finding_previous_state = None
         self._review_state_preserved = False
         if not self._review_finding_state_enabled():
@@ -1747,6 +1750,9 @@ class PRReviewer:
                 )
                 self._review_state_checked = True
                 self._review_state_incomplete = bool(self._review_state_result.incomplete)
+                self._review_state_gate = evaluate_finding_gate(
+                    self._review_state_result.state, incomplete=True
+                )
             return
         try:
             max_findings = int(get_settings().pr_reviewer.num_max_findings)
@@ -1805,6 +1811,22 @@ class PRReviewer:
         self._review_state_incomplete = bool(result.incomplete)
         if parsed.state is not None or result.changed:
             self._review_state_result = result
+        self._review_state_gate = evaluate_finding_gate(result.state, incomplete=result.incomplete)
+
+    def _finding_gate_for_verdict(self):
+        """Final reconciled finding gate for the merge verdict, None when state is not in play.
+
+        A blocked finding state (malformed or oversized marker, unreadable or invalid review
+        data) has no gate yet and fails closed as an incomplete hold.
+        """
+        if not self._review_finding_state_enabled():
+            return None
+        gate = getattr(self, "_review_state_gate", None)
+        if gate is not None:
+            return gate
+        if getattr(self, "_review_state_blocked", False):
+            return evaluate_finding_gate(None, incomplete=True)
+        return None
 
     def _chunked_findings_for_state(
         self, published: list[Finding], previous_state: dict | None
@@ -2514,6 +2536,9 @@ class PRReviewer:
                 finding_state_blocked=finding_state_blocked,
                 finding_state_incomplete=finding_state_incomplete,
             )
+            finding_gate = self._finding_gate_for_verdict()
+            if finding_gate is not None:
+                verdict = apply_finding_gate(verdict, finding_gate)
             self._merge_recommendation_status = verdict["recommendation"]
             data["review"] = _with_merge_verdict(data["review"], verdict)
         _write_action_output()
@@ -2868,6 +2893,15 @@ class PRReviewer:
             line_end=end_line,
         )
         body = finding.rendered_body
+        assessment = assess_object(finding)
+        if assessment.valid:
+            if finding.header:
+                body = body.replace(
+                    f"**{finding.header}**", f"**{finding.header} [{assessment.label}]**", 1
+                )
+            evidence_lines = impact_evidence_lines(finding, assessment)
+            if evidence_lines:
+                body += "\n\n" + "  \n".join(evidence_lines)
         improved_code = (finding.improved_code or "").strip("\n")
         if not improved_code.strip():
             return finding.to_inline_comment(body, fallback_to_pr_comment=False)
