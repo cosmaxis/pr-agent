@@ -121,7 +121,8 @@ async def test_source_chunks_retain_deleted_and_filtered_notices(chunking_enable
             request = budget.prepare_request(reviewer.ai_handler, call.kwargs["system"], call.kwargs["user"])
             assert request.input_tokens <= budget.input_token_limit(1000, preserve_minimum=True)
     assert reviewer.partial_files_list == [f"large{index}.py" for index in range(source_count)]
-    assert reviewer.remaining_files_list == ["gone.py"]
+    assert reviewer.remaining_files_list == []
+    assert reviewer._review_deleted_files == ["gone.py"]
 
 
 @pytest.mark.asyncio
@@ -148,7 +149,8 @@ async def test_chunk_notices_cannot_displace_source_in_a_custom_prompt(
     control_prompts = control.ai_handler.chat_completion.await_args_list
     assert len(prompts) == len(control_prompts) == source_count
     assert [call.kwargs["user"] for call in prompts] == [call.kwargs["user"] for call in control_prompts]
-    assert reviewer.remaining_files_list == ["gone.py"]
+    assert reviewer.remaining_files_list == []
+    assert reviewer._review_deleted_files == ["gone.py"]
 
 
 @pytest.mark.asyncio
@@ -182,7 +184,8 @@ async def test_optional_notices_cannot_abort_request_preparation(chunking_enable
     control_prompts = control.ai_handler.chat_completion.await_args_list
     assert len(prompts) == len(control_prompts) == source_count
     assert [call.kwargs["user"] for call in prompts] == [call.kwargs["user"] for call in control_prompts]
-    assert reviewer.remaining_files_list == ["gone.py"]
+    assert reviewer.remaining_files_list == []
+    assert reviewer._review_deleted_files == ["gone.py"]
 
     def fail_source(budget, ai_handler, system_prompt, user_prompt, **kwargs):
         raise TypeError("required request preparation failed")
@@ -222,7 +225,7 @@ async def test_deletion_notice_and_coverage_with_or_without_chunking(chunking_en
 
     if source_size == "none":
         reviewer.ai_handler.chat_completion.assert_not_awaited()
-        assert reviewer._review_done
+        assert reviewer._review_no_source_only is True
         assert not reviewer.patches_diff
     else:
         reviewer.ai_handler.chat_completion.assert_awaited_once()
@@ -233,8 +236,9 @@ async def test_deletion_notice_and_coverage_with_or_without_chunking(chunking_en
         if source_size == "small" or chunking:
             assert "source_marker" in call.kwargs["user"]
     assert reviewer.remaining_files_list == (
-        ["large0.py", "gone.py"] if source_size == "large" and not chunking else ["gone.py"]
+        ["large0.py"] if source_size == "large" and not chunking else []
     )
+    assert reviewer._review_deleted_files == ["gone.py"]
     assert reviewer.partial_files_list == (["large0.py"] if source_size == "large" and chunking else [])
     if not chunking:
         assert not hasattr(reviewer, "_chunked_patches_diff_list")
@@ -254,7 +258,8 @@ async def test_multiline_deletion_filename_is_an_atomic_notice(monkeypatch, max_
     with patch("pr_agent.algo.token_budget.get_max_tokens", return_value=max_input):
         await reviewer._prepare_prediction("gpt-4o")
 
-    assert filename in reviewer.remaining_files_list
+    assert filename not in reviewer.remaining_files_list
+    assert filename in reviewer._review_deleted_files
     reviewer.ai_handler.chat_completion.assert_awaited_once()
     user = reviewer.ai_handler.chat_completion.await_args.kwargs["user"]
     assert (filename in user) is fits
@@ -299,8 +304,9 @@ async def test_patchless_deletion_notices_respect_path_ignores(chunking_enabled,
     else:
         # Deletions plus filtered filenames cannot trigger a notice-only call.
         reviewer.ai_handler.chat_completion.assert_not_awaited()
-        assert reviewer._review_done
-    assert reviewer.remaining_files_list == ["gone.py"]
+        assert reviewer._review_no_source_only is True
+    assert reviewer.remaining_files_list == []
+    assert reviewer._review_deleted_files == ["gone.py"]
 
 
 @pytest.mark.asyncio
@@ -331,7 +337,8 @@ async def test_fallback_keeps_deleted_source_unreviewed_and_reuses_successes(chu
     assert "gone.py" in calls[-1].kwargs["user"]
     # The line-number renderer never emits deleted source, even on a full-diff retry.
     assert "-gone" not in calls[-1].kwargs["user"]
-    assert reviewer.remaining_files_list == ["gone.py"]
+    assert reviewer.remaining_files_list == []
+    assert reviewer._review_deleted_files == ["gone.py"]
 
 
 @pytest.mark.asyncio
@@ -348,7 +355,8 @@ async def test_fallback_retains_previously_known_deletions(chunking_enabled, mon
                side_effect=lambda model, **kwargs: 4000 if chunking and model == "gpt-4o" else 20000):
         with pytest.raises(RuntimeError, match="retry"):
             await reviewer._prepare_prediction("gpt-4o")
-        assert reviewer.remaining_files_list == ["gone.py"]
+        assert reviewer.remaining_files_list == []
+        assert reviewer._review_deleted_files == ["gone.py"]
         assert "gone.py" in reviewer.ai_handler.chat_completion.await_args.kwargs["user"]
 
         # Even if subsequent preparation no longer lists a deletion, it has not
@@ -360,7 +368,8 @@ async def test_fallback_retains_previously_known_deletions(chunking_enabled, mon
     user = reviewer.ai_handler.chat_completion.await_args.kwargs["user"]
     assert "source_marker" in user
     assert "gone.py" in user
-    assert reviewer.remaining_files_list == ["gone.py"]
+    assert reviewer.remaining_files_list == []
+    assert reviewer._review_deleted_files == ["gone.py"]
 
 
 @pytest.mark.asyncio
@@ -386,7 +395,8 @@ async def test_cached_fallback_tracks_newly_prepared_deletions(chunking_enabled,
     assert "large0.py" not in user
     assert "large1.py" in user
     assert "gone.py" in user
-    assert reviewer.remaining_files_list == ["gone.py"]
+    assert reviewer.remaining_files_list == []
+    assert reviewer._review_deleted_files == ["gone.py"]
 
 
 @pytest.mark.asyncio
@@ -440,7 +450,8 @@ async def test_full_fitting_source_survives_oversized_deletion_metadata(chunking
     user = reviewer.ai_handler.chat_completion.await_args.kwargs["user"]
     assert "source_marker" in user
     assert "gone.py" not in user
-    assert reviewer.remaining_files_list == ["gone.py"]
+    assert reviewer.remaining_files_list == []
+    assert reviewer._review_deleted_files == ["gone.py"]
 
 
 @pytest.mark.asyncio
@@ -472,7 +483,8 @@ async def test_chunked_notices_keep_filtered_context_with_many_deletions(
         assert "gone.py" in user
         assert "dir/first_fragment.lock" not in user
         assert names[-1] not in user
-    assert set(reviewer.remaining_files_list) == {"gone.py", *names}
+    assert reviewer.remaining_files_list == []
+    assert set(reviewer._review_deleted_files) == {"gone.py", *names}
 
 
 @pytest.fixture

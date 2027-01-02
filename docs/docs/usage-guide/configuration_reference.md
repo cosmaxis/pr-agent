@@ -203,8 +203,7 @@ See [Review](../commands/review.md#configuration-options).
 | `per_commit_review` | false | Review each PR commit on its own diff and message, one review per commit. See [per commit review](../commands/review.md#reviewing-each-commit-separately). |
 | `max_commits_per_review` | 0 | Optional cap on the commits per_commit_review reviews one by one; above it, the whole PR is reviewed in one review. 0 means no limit. |
 | `review_heading` | "PR Reviewer Guide" | Visible base heading for full and incremental review comments. Identity is tracked separately. |
-| `persistent_finding_state` | true | Persist review finding state across complete review runs. |
-| `max_previous_findings_chars` | 8000 | Character budget for the findings stored by earlier reviews, given to /review as context so it keeps their wording instead of re-raising them reworded, and skips findings whose GitHub or GitLab inline thread someone other than PR-Agent resolved (needs persistent_finding_state); 0 disables it. |
+| `persistent_finding_state` | true | Persist review finding state across complete runs; the model reviews the current diff independently and matches locally. |
 | `show_previous_findings_summary` | true | Show a 'Since the last review' section at the top of the review: addressed, reappeared, still-open and new findings (needs persistent_finding_state). |
 | `inline_key_issues` | true | Publish each review finding as an inline comment where the provider can verify inline-comment publication (GitHub, Bitbucket Cloud, Azure DevOps, GitLab, Gitea). Findings with a fix become committable suggestions when pr_code_suggestions.committable_code_suggestions is on. Set to false to keep every finding in the review summary. |
 | `min_finding_confidence` | 0 | Drop findings below this model-reported confidence (0-10); 0 keeps every finding and does not ask the model for one. |
@@ -216,8 +215,8 @@ Azure DevOps also supplies verified PR-Agent inline key issues as dismissed when
 or `byDesign` and differs from `azure_devops.default_comment_status`. Matching defaults, `fixed`, `closed`,
 active, and pending threads do not count as dismissals. PR-Agent resolves its posting identity through Azure DevOps;
 `azure_devops_server.agent_identity` can override it. This infers a human decision from the current configuration;
-it cannot verify the status-changing actor or historical defaults. Dismissed findings share the existing
-`max_previous_findings_chars` budget and may be reported again if the code makes them worse.
+it cannot verify the status-changing actor or historical defaults. Dismissed findings are never sent to the review
+model.
 
 **review labels**
 

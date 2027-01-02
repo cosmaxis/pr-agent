@@ -51,6 +51,77 @@ def test_clean_run_approves_with_the_verdict_in_the_body(approval_on):
     reviewer.git_provider.revoke_auto_approval.assert_not_called()
 
 
+def test_incomplete_finding_state_refuses_and_withdraws(approval_on):
+    reviewer = _reviewer()
+    reviewer._review_state_result = SimpleNamespace(incomplete=True)
+
+    reviewer.auto_approve_logic(review_completed=True)
+
+    reviewer.git_provider.auto_approve.assert_not_called()
+    reviewer.git_provider.revoke_auto_approval.assert_called_once()
+    assert "incomplete" in reviewer.git_provider.revoke_auto_approval.call_args.args[0]
+
+
+def test_complete_finding_state_still_approves(approval_on):
+    reviewer = _reviewer()
+    reviewer._review_state_result = SimpleNamespace(incomplete=False, changed=True)
+
+    reviewer.auto_approve_logic(review_completed=True)
+
+    reviewer.git_provider.auto_approve.assert_called_once()
+    reviewer.git_provider.revoke_auto_approval.assert_not_called()
+
+
+def test_missing_finding_state_result_refuses_when_reconciliation_was_required(approval_on):
+    reviewer = _reviewer()
+    reviewer._review_state_required = True
+    reviewer._review_state_checked = False
+    reviewer._review_state_result = None
+
+    reviewer.auto_approve_logic(review_completed=True)
+
+    reviewer.git_provider.auto_approve.assert_not_called()
+    reviewer.git_provider.revoke_auto_approval.assert_called_once()
+    assert "could not be updated" in reviewer.git_provider.revoke_auto_approval.call_args.args[0]
+
+
+def test_checked_empty_reconciliation_with_no_findings_still_approves(approval_on):
+    reviewer = _reviewer()
+    reviewer._review_state_required = True
+    reviewer._review_state_checked = True
+    reviewer._review_state_result = None
+
+    reviewer.auto_approve_logic(review_completed=True)
+
+    reviewer.git_provider.auto_approve.assert_called_once()
+    reviewer.git_provider.revoke_auto_approval.assert_not_called()
+
+
+def test_incomplete_state_withdrawal_failure_still_never_approves(approval_on):
+    reviewer = _reviewer()
+    reviewer._review_state_result = SimpleNamespace(incomplete=True)
+    reviewer.git_provider.revoke_auto_approval.return_value = False
+
+    reviewer.auto_approve_logic(review_completed=True)
+
+    reviewer.git_provider.auto_approve.assert_not_called()
+    reviewer.git_provider.revoke_auto_approval.assert_called_once()
+
+
+def test_recorded_incomplete_outcome_vetoes_when_result_object_is_missing(approval_on):
+    reviewer = _reviewer()
+    reviewer._review_state_required = True
+    reviewer._review_state_checked = True
+    reviewer._review_state_incomplete = True
+    reviewer._review_state_result = None
+
+    reviewer.auto_approve_logic(review_completed=True)
+
+    reviewer.git_provider.auto_approve.assert_not_called()
+    reviewer.git_provider.revoke_auto_approval.assert_called_once()
+    assert "incomplete" in reviewer.git_provider.revoke_auto_approval.call_args.args[0]
+
+
 @pytest.mark.parametrize(
     ("verdict", "model_fields", "partial_error"),
     [

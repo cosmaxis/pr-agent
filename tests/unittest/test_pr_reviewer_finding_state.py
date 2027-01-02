@@ -22,7 +22,7 @@ from pr_agent.algo.review_finding_state import (
     render_previous_findings,
     serialize_review_state,
 )
-from pr_agent.algo.run_details import command_failed
+from pr_agent.algo.run_details import command_failed, init_run_details
 from pr_agent.algo.token_budget import FallbackEligibleError
 from pr_agent.commands.pr_reviewer import PRReviewer
 from pr_agent.config_loader import get_settings
@@ -1140,7 +1140,7 @@ async def test_oversized_new_state_keeps_review_publishable_without_marker(monke
     assert push_outputs.call_args.kwargs["markdown"] == review
 
 
-def test_oversized_new_state_preserves_previous_valid_marker(monkeypatch):
+def test_oversized_new_state_emits_standalone_warning_instead_of_truncating(monkeypatch):
     settings = _settings(monkeypatch)
     monkeypatch.setitem(settings.pr_reviewer, "num_max_findings", 100)
     previous = reconcile_review_findings(
@@ -1158,7 +1158,7 @@ def test_oversized_new_state_preserves_previous_valid_marker(monkeypatch):
     provider.get_issue_comments.return_value = [old]
     provider.get_diff_files.return_value = []
     provider.is_supported.side_effect = lambda capability: capability == "get_issue_comments"
-    provider.max_comment_chars = 500
+    provider.max_comment_chars = 540
     reviewer = _reviewer(provider)
 
     data = {"review": {"key_issues_to_review": _large_review_issues()}}
@@ -1173,13 +1173,17 @@ def test_oversized_new_state_preserves_previous_valid_marker(monkeypatch):
     ):
         review = reviewer._prepare_pr_review()
 
+    # The previous marker cannot coexist with the complete body and warning inside the
+    # limit, so the canonical comment stays untouched and a standalone warning is emitted.
     parsed = parse_review_state(review)
-    assert parsed.valid is True
-    assert parsed.state == previous
+    assert parsed.present is False
+    assert parsed.state is None
     assert reviewer._review_state_result is None
-    assert reviewer._review_state_preserved is True
+    assert reviewer._review_state_preserved is False
     assert reviewer._review_state_block_reason == "state_size"
     assert "human review" in review
+    assert "Review finding state could not be updated safely" in review
+    assert serialize_review_state(previous) not in review
 
 
 @pytest.mark.asyncio
@@ -1304,20 +1308,23 @@ async def test_oversized_state_degradation_is_safe_on_the_next_run(monkeypatch):
     first_reviewer = _reviewer(provider)
     first_review = await run_review(first_reviewer)
     first_state = parse_review_state(first_review)
-    assert first_state.valid is True
-    assert first_state.state["findings"][0]["state"] == "ACTIVE"
+    assert first_state.present is False
+    assert first_state.state is None
+    assert first_reviewer._review_state_result is None
+    assert first_reviewer._review_state_preserved is False
     assert first_reviewer._review_state_block_reason == "state_size"
+    assert "Review finding state could not be updated safely" in first_review
+    assert parse_review_state(old.body).state["findings"][0]["state"] == "ACTIVE"
 
-    provider.get_issue_comments.return_value = [
-        SimpleNamespace(body=first_review, user=SimpleNamespace(login="agent"))
-    ]
+    # The canonical comment (and its previous marker) is untouched, so the next run
+    # loads the same authoritative state and remains safe on the same overflow path.
     second_reviewer = _reviewer(provider)
     second_review = await run_review(second_reviewer)
-    second_state = parse_review_state(second_review)
 
-    assert second_state.valid is True
-    assert second_state.state["findings"][0]["state"] == "ACTIVE"
+    assert parse_review_state(second_review).present is False
+    assert second_reviewer._review_state_result is None
     assert second_reviewer._review_state_block_reason == "state_size"
+    assert "Review finding state could not be updated safely" in second_review
 
 
 class _ReviewRunProvider:
@@ -1720,41 +1727,35 @@ async def test_persistent_publish_exception_is_visible_for_auto_review(monkeypat
     ]
 
 
-def test_previous_findings_context_gives_the_model_its_earlier_wording(monkeypatch):
+def test_reviewer_vars_and_prompt_carry_no_stored_finding_prose(monkeypatch):
+    from pr_agent.commands import pr_reviewer as pr_reviewer_module
+
     settings = _settings(monkeypatch)
-    issue = {"relevant_file": "app.py", "issue_header": "Possible Bug",
-             "issue_content": "The lock is never released.", "start_line": 2, "end_line": 3}
-    fixed = {"relevant_file": "db.py", "issue_header": "Performance",
-             "issue_content": "The query runs once per row.", "start_line": 7, "end_line": 7}
-    first = reconcile_review_findings(
-        None,
-        [PRReviewer._review_finding_from_issue(issue), PRReviewer._review_finding_from_issue(fixed)],
-        allow_resolution=False,
-        head_sha="head-1",
+    previous = reconcile_review_findings(
+        None, [_finding("The lock is never released.")], allow_resolution=True, head_sha="head-1",
     ).state
-    state = reconcile_review_findings(
-        first, [PRReviewer._review_finding_from_issue(issue)], allow_resolution=True, head_sha="head-2",
-    ).state
-    body = f"{PRReviewHeader.REGULAR.value} 🔍\n\nold review\n\n{serialize_review_state(state)}"
+    old_body = f"{PRReviewHeader.REGULAR.value} 🔍\n\nold review\n\n{serialize_review_state(previous)}"
     provider = MagicMock()
-    provider.get_issue_comments.return_value = [SimpleNamespace(body=body)]
+    provider.get_languages.return_value = {}
+    provider.get_files.return_value = []
+    provider.get_commit_messages.return_value = "1. Fix the parser"
+    provider.get_pr_description.return_value = ("desc", [])
+    provider.get_issue_comments.return_value = [SimpleNamespace(body=old_body)]
     provider.is_supported.side_effect = lambda capability: capability == "get_issue_comments"
-    reviewer = _reviewer(provider)
+    monkeypatch.setattr(pr_reviewer_module, "get_git_provider_with_context", lambda pr_url: provider)
+    monkeypatch.setattr(pr_reviewer_module, "get_main_pr_language", lambda languages, files: "Python")
 
-    context = json.loads(reviewer._load_previous_findings_context())
+    reviewer = PRReviewer(
+        "https://example.test/pull/1", ai_handler=lambda: SimpleNamespace(main_pr_language=None)
+    )
 
-    assert context == [
-        {"state": "active", "relevant_file": "app.py", "start_line": 2, "end_line": 3,
-         "issue_header": "Possible Issue", "issue_content": "The lock is never released."},
-        {"state": "resolved", "relevant_file": "db.py", "start_line": 7, "end_line": 7,
-         "issue_header": "Performance", "issue_content": "The query runs once per row."},
-    ]
-    repeated = dict(issue, issue_header=context[0]["issue_header"], start_line=20, end_line=21)
-    assert (normalize_finding(PRReviewer._review_finding_from_issue(repeated))["finding_id"]
-            == normalize_finding(PRReviewer._review_finding_from_issue(issue))["finding_id"])
-
-    monkeypatch.setitem(settings.pr_reviewer, "max_previous_findings_chars", 0)
-    assert reviewer._load_previous_findings_context() == ""
+    assert not hasattr(PRReviewer, "_load_previous_findings_context")
+    assert "previous_findings" not in reviewer.vars
+    variables = dict(reviewer.vars, num_max_findings=3)
+    environment = Environment(autoescape=True)
+    for half in ("system", "user"):
+        rendered = environment.from_string(getattr(settings.pr_review_prompt, half)).render(variables)
+        assert "The lock is never released." not in rendered
 
 
 def test_render_previous_findings_skips_an_entry_larger_than_the_budget():
@@ -1769,42 +1770,35 @@ def test_render_previous_findings_skips_an_entry_larger_than_the_budget():
 
 
 @pytest.mark.asyncio
-async def test_incremental_fallback_to_full_review_loads_previous_findings(monkeypatch):
+async def test_incremental_fallback_to_full_review_loads_no_previous_findings(monkeypatch):
     _settings(monkeypatch)
     provider = MagicMock()
     reviewer = _reviewer_for_run(provider)
     reviewer.incremental = SimpleNamespace(is_incremental=True, commits_range=None)
-    reviewer._load_previous_findings_context = MagicMock(return_value="[stored findings]")
     _patch_run_dependencies(monkeypatch, reviewer)
 
     await reviewer.run()
 
     assert reviewer.incremental.is_incremental is False
-    assert reviewer._raw_prompt_vars["previous_findings"] == "[stored findings]"
+    assert "previous_findings" not in reviewer._raw_prompt_vars
 
 
 @pytest.mark.asyncio
-async def test_previous_findings_are_dropped_when_they_do_not_fit_the_model(monkeypatch):
+async def test_prompt_budget_failure_is_not_retried_for_earlier_findings(monkeypatch):
     reviewer = _reviewer_for_run(MagicMock())
-    reviewer._raw_prompt_vars = {"previous_findings": "[stored findings]", "related_tickets": []}
-    fitted_findings = []
+    reviewer._raw_prompt_vars = {"related_tickets": []}
+    calls = []
 
     def fit(_pr, raw_vars, _system, _user, _model, **_kwargs):
-        fitted_findings.append(raw_vars["previous_findings"])
-        if raw_vars["previous_findings"]:
-            raise FallbackEligibleError("no room")
-        return raw_vars, MagicMock()
+        calls.append(dict(raw_vars))
+        raise FallbackEligibleError("no room")
 
     monkeypatch.setattr("pr_agent.commands.pr_reviewer.fit_related_tickets_to_prompt_budget", fit)
-    # Unprocessed files keep an empty diff a fallback case; a fully filtered PR skips instead.
-    monkeypatch.setattr("pr_agent.commands.pr_reviewer.get_pr_diff", lambda *_args, **_kwargs: ("", ["app.py"]))
 
-    with pytest.raises(FallbackEligibleError, match="No PR diff"):
+    with pytest.raises(FallbackEligibleError, match="no room"):
         await PRReviewer._prepare_prediction(reviewer, "small-model")
 
-    assert fitted_findings == ["[stored findings]", ""]
-    assert reviewer.vars["previous_findings"] == ""
-    assert reviewer._raw_prompt_vars["previous_findings"] == "[stored findings]"
+    assert len(calls) == 1
 
 
 def test_render_previous_findings_keeps_the_most_recent_active_finding_within_the_budget():
@@ -1819,12 +1813,12 @@ def test_render_previous_findings_keeps_the_most_recent_active_finding_within_th
     assert [entry["relevant_file"] for entry in context] == ["new.py"]
 
 
-def test_previous_findings_render_in_the_user_prompt_only():
+def test_previous_findings_variable_is_ignored_by_both_prompt_halves():
     prompts = get_settings().pr_review_prompt
     variables = defaultdict(str, previous_findings='[{"issue_content": "stored finding"}]', num_max_findings=3)
 
     assert "stored finding" not in Environment(autoescape=True).from_string(prompts.system).render(variables)
-    assert "stored finding" in Environment(autoescape=True).from_string(prompts.user).render(variables)
+    assert "stored finding" not in Environment(autoescape=True).from_string(prompts.user).render(variables)
 
 
 def test_render_previous_findings_uses_exact_json_length_for_unicode_and_escapes():
@@ -1872,3 +1866,475 @@ def test_low_confidence_filtering_prevents_resolution(monkeypatch, threshold, ex
 
     assert reviewer.low_confidence_filtered_count == (0 if expect_resolution else 1)
     assert bool(reviewer._review_state_result.resolved_ids) is expect_resolution
+
+
+def test_anchor_fields_flow_from_review_issue_into_state_identity():
+    from pr_agent.algo.output_models import KeyIssuesComponentLink
+
+    issue = {
+        "relevant_file": "app.py", "issue_header": "Possible Issue",
+        "issue_content": "The lock is never released.", "start_line": 2, "end_line": 2,
+        "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+        "anchor_cause": "lock acquired without release",
+    }
+    parsed = KeyIssuesComponentLink.model_validate(issue)
+    assert parsed.anchor_symbol == "_save"
+    assert parsed.anchor_rule == "unreleased-lock"
+    assert parsed.anchor_cause == "lock acquired without release"
+    finding = PRReviewer._review_finding_from_issue(issue)
+    normalized = normalize_finding(finding)
+    assert normalized["anchor_symbol"] == "_save"
+    assert normalized["anchor_rule"] == "unreleased-lock"
+    assert normalized["anchor_cause"] == "lock acquired without release"
+    assert normalized["finding_id"] != normalized["legacy_finding_id"]
+
+    reworded = dict(issue, issue_content="A different wording of the same defect.", start_line=9, end_line=11)
+    assert (normalize_finding(PRReviewer._review_finding_from_issue(reworded))["finding_id"]
+            == normalized["finding_id"])
+    other_rule = dict(issue, anchor_rule="other-rule")
+    assert (normalize_finding(PRReviewer._review_finding_from_issue(other_rule))["finding_id"]
+            != normalized["finding_id"])
+
+
+def _same_head_evidence_provider():
+    from types import SimpleNamespace as NS
+
+    from pr_agent.algo.types import FilePatchInfo
+
+    findings = [
+        {"path": "app.py", "body": "The lock is never released.", "line_start": 2, "line_end": 2,
+         "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+         "anchor_cause": "lock never released", "existing_code": "    lock.release()"},
+        {"path": "b.py", "body": "The token is logged.", "line_start": 2, "line_end": 2,
+         "anchor_symbol": "_log", "anchor_rule": "logged-secret",
+         "anchor_cause": "token written to log", "existing_code": "    token = load()"},
+    ]
+    state = reconcile_review_findings(
+        None, findings, allow_resolution=False, head_sha="head-1", timestamp="2026-01-01T00:00:00Z",
+    ).state
+    header = f"{PRReviewHeader.REGULAR.value} 🔍"
+    provider = MagicMock()
+    provider.last_commit_id = "head-1"
+    provider.get_issue_comments.return_value = [
+        NS(body=f"{header}\n\nold review\n\n{serialize_review_state(state)}")
+    ]
+    provider.get_diff_files.return_value = [
+        FilePatchInfo(base_file="", head_file="def save():\n    lock.acquire()\n    return value\n",
+                      patch="", filename="app.py"),
+        FilePatchInfo(base_file="", head_file="def log():\n    token = load()\n    print(token)\n",
+                      patch="", filename="b.py"),
+    ]
+    provider.is_supported.side_effect = lambda capability: capability == "get_issue_comments"
+    ids = {item["path"]: item["finding_id"] for item in state["findings"]}
+    return provider, ids
+
+
+def test_verified_same_head_reviewer_resolves_only_evidence_backed_findings(monkeypatch):
+    _settings(monkeypatch)
+    provider, ids = _same_head_evidence_provider()
+    reviewer = _reviewer(provider)
+    reviewer.verified_same_head = True
+
+    reviewer._prepare_review_finding_state(
+        {"review": {"key_issues_to_review": []}}, diff_files=provider.get_diff_files.return_value
+    )
+
+    result = reviewer._review_state_result
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["app.py"]]["state"] == "RESOLVED"
+    assert records[ids["app.py"]]["resolution_evidence"] == "quoted-code-absent"
+    assert records[ids["b.py"]]["state"] == "ACTIVE"
+    assert result.resolved_ids == (ids["app.py"],)
+    assert result.unverified_ids == (ids["b.py"],)
+    assert result.state["last_run"]["complete"] is False
+    assert result.state["last_run"]["same_head_unverified"] == [ids["b.py"]]
+
+
+def test_default_same_head_review_keeps_the_veto_even_with_evidence(monkeypatch):
+    _settings(monkeypatch)
+    provider, ids = _same_head_evidence_provider()
+    reviewer = _reviewer(provider)
+
+    reviewer._prepare_review_finding_state(
+        {"review": {"key_issues_to_review": []}}, diff_files=provider.get_diff_files.return_value
+    )
+
+    result = reviewer._review_state_result
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["app.py"]]["state"] == "ACTIVE"
+    assert records[ids["b.py"]]["state"] == "ACTIVE"
+    assert result.resolved_ids == ()
+    assert result.unverified_ids == ()
+    assert all("resolution_evidence" not in item for item in result.state["findings"])
+
+
+def test_verified_same_head_chunked_review_cannot_resolve(monkeypatch):
+    _settings(monkeypatch)
+    provider, ids = _same_head_evidence_provider()
+    reviewer = _reviewer(provider)
+    reviewer.verified_same_head = True
+    reviewer.review_chunk_count = 2
+
+    reviewer._prepare_review_finding_state(
+        {"review": {"key_issues_to_review": []}}, diff_files=provider.get_diff_files.return_value
+    )
+
+    result = reviewer._review_state_result
+    assert result.resolved_ids == ()
+    assert set(result.unverified_ids) == {ids["app.py"], ids["b.py"]}
+    assert result.incomplete is True
+    assert all(item["state"] == "ACTIVE" for item in result.state["findings"])
+
+
+def test_verified_same_head_repeated_run_is_idempotent():
+    findings = [
+        {"path": "app.py", "body": "The lock is never released.", "line_start": 2, "line_end": 2,
+         "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+         "anchor_cause": "lock never released", "existing_code": "    lock.release()"},
+    ]
+    first_state = reconcile_review_findings(
+        None, findings, allow_resolution=False, head_sha="head-1",
+    ).state
+    finding_id = first_state["findings"][0]["finding_id"]
+    evidence = {finding_id: "quoted-code-absent"}
+
+    first = reconcile_review_findings(
+        first_state, [], allow_resolution=True, head_sha="head-1",
+        verified_same_head=True, same_head_evidence=evidence, run_id="run-1",
+    )
+    second = reconcile_review_findings(
+        first.state, [], allow_resolution=True, head_sha="head-1",
+        verified_same_head=True, same_head_evidence=evidence, run_id="run-1",
+    )
+
+    assert first.resolved_ids == (finding_id,)
+    assert second.resolved_ids == ()
+    assert second.changed is False
+    assert second.state == first.state
+    record = second.state["findings"][0]
+    assert record["state"] == "RESOLVED"
+    assert record["resolution_evidence"] == "quoted-code-absent"
+    assert record.get("reopened_count") is None
+
+
+def test_deletion_plus_source_records_metadata_and_resolves_deleted_finding(monkeypatch):
+    _settings(monkeypatch)
+    previous = reconcile_review_findings(
+        None,
+        [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3},
+         {"path": "kept.py", "body": "Kept file defect.", "line_start": 4, "line_end": 4}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    ids = {item["path"]: item["finding_id"] for item in previous["findings"]}
+    header = f"{PRReviewHeader.REGULAR.value} 🔍"
+    provider = MagicMock()
+    provider.last_commit_id = "head-2"
+    provider.get_issue_comments.return_value = [
+        SimpleNamespace(body=f"{header}\n\nold review\n\n{serialize_review_state(previous)}")
+    ]
+    provider.is_supported.side_effect = lambda capability: capability == "get_issue_comments"
+    reviewer = _reviewer(provider)
+    reviewer._review_deleted_files = ["gone.py"]
+    # One source file was omitted by the token budget: the run is partial, but the deletion
+    # itself is metadata and must not appear in excluded files.
+    reviewer.remaining_files_list = ["kept.py"]
+    reviewer.prediction = "review: {}"
+
+    reviewer._prepare_review_finding_state({"review": {"key_issues_to_review": []}})
+
+    result = reviewer._review_state_result
+    records = {item["finding_id"]: item for item in result.state["findings"]}
+    assert records[ids["gone.py"]]["state"] == "RESOLVED"
+    assert records[ids["gone.py"]]["resolution_evidence"] == "file-deleted"
+    assert records[ids["kept.py"]]["state"] == "ACTIVE"
+    assert result.state["last_run"]["deleted_files"] == ["gone.py"]
+    assert result.state["last_run"]["excluded_files"] == ["kept.py"]
+    assert result.state["last_run"]["complete"] is False
+
+
+class _NoSourceProvider(_ReviewRunProvider):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.approved = []
+        self.revoked = []
+
+    def get_files(self):
+        return ["gone.py"]
+
+    def auto_approve(self, body=""):
+        self.approved.append(body)
+        return True
+
+    def revoke_auto_approval(self, body=""):
+        self.revoked.append(body)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_deletion_only_run_publishes_non_approving_no_source_outcome(monkeypatch):
+    _settings(monkeypatch)
+    settings = get_settings()
+    monkeypatch.setitem(settings.config, "is_auto_command", True)
+    monkeypatch.setitem(settings.config, "enable_auto_approval", True)
+    monkeypatch.setitem(settings.pr_reviewer, "require_merge_recommendation", True)
+    previous = reconcile_review_findings(
+        None, [{"path": "gone.py", "body": "Deleted file defect.", "line_start": 3, "line_end": 3}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    header = f"{PRReviewHeader.REGULAR.value} 🔍"
+    old = SimpleNamespace(
+        body=f"{header}\n\nold review\n\n{serialize_review_state(previous)}",
+        user=SimpleNamespace(login="agent"),
+    )
+    provider = _NoSourceProvider(comments=[old], supports_state=True, authored=True)
+    provider.last_commit_id = "head-2"
+    reviewer = _reviewer_for_run(provider)
+
+    async def fake_prepare(model):
+        reviewer._review_deleted_files = ["gone.py"]
+        reviewer.remaining_files_list = []
+        reviewer.partial_files_list = []
+        reviewer._review_no_source_only = True
+        reviewer.prediction = None
+
+    reviewer._prepare_prediction = AsyncMock(side_effect=fake_prepare)
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.extract_and_cache_pr_tickets", AsyncMock())
+
+    await reviewer._run_review()
+
+    bodies = [body for _comment, body in provider.edited] + [body for body, _temp, _kw in provider.published]
+    body = next(candidate for candidate in bodies if "No reviewable source changes" in candidate)
+    assert "No reviewable source changes" in body
+    assert "not an approval" in body
+    assert "`gone.py`" in body
+    parsed = parse_review_state(body)
+    assert parsed.valid and parsed.state is not None
+    record = parsed.state["findings"][0]
+    assert record["state"] == "RESOLVED"
+    assert record["resolution_evidence"] == "file-deleted"
+    assert parsed.state["last_run"]["deleted_files"] == ["gone.py"]
+    assert parsed.state["last_run"]["complete"] is False
+    assert reviewer._review_done is True
+    assert reviewer._merge_recommendation_status is None
+    # No merge verdict is computed, so auto-approval is refused and any earlier approval is withdrawn.
+    assert provider.approved == []
+    assert provider.revoked and "no_concerns_found" not in provider.revoked[-1]
+    from pr_agent.algo.auto_approval import approval_allowed
+
+    allowed, _reason = approval_allowed(
+        review_completed=True, verdict=None, model_merge_recommendation=None, model_risk_level=None,
+        is_incremental=False, unreviewed_file_count=0, failed_chunk_count=0,
+        partial_review_error=None, state_blocked=False,
+    )
+    assert allowed is False
+
+
+def _no_source_reviewer(monkeypatch, max_comment_chars=65000):
+    from types import SimpleNamespace as NS
+
+    _settings(monkeypatch)
+    settings = get_settings()
+    monkeypatch.setitem(settings.config, "is_auto_command", True)
+    monkeypatch.setitem(settings.pr_reviewer, "final_update_message", False)
+    previous = reconcile_review_findings(
+        None, [{"path": "gone.py", "body": "Deleted defect.", "line_start": 3, "line_end": 3}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    header = f"{PRReviewHeader.REGULAR.value} 🔍"
+    old = NS(
+        body=f"{header}\n\nold review\n\n{serialize_review_state(previous)}",
+        user=NS(login="agent"),
+    )
+    provider = _NoSourceProvider(comments=[old], supports_state=True, authored=True)
+    provider.last_commit_id = "head-2"
+    provider.max_comment_chars = max_comment_chars
+    reviewer = _reviewer_for_run(provider)
+    reviewer._review_deleted_files = ["gone.py"]
+    reviewer._review_state_block_reason = None
+    reviewer.prediction = None
+    return reviewer, provider, previous, old
+
+
+def test_codex_repro_no_source_state_overflow_keeps_previous_marker(monkeypatch):
+    reviewer, provider, previous, old = _no_source_reviewer(monkeypatch)
+    new_state = reconcile_review_findings(
+        previous, [], allow_resolution=False, deleted_files=["gone.py"], head_sha="head-2",
+    ).state
+    prev_marker = serialize_review_state(previous)
+    new_marker = serialize_review_state(new_state)
+    assert len(new_marker) > len(prev_marker) + 20
+    provider.max_comment_chars = 100000
+    overhead = 100000 - reviewer._review_comment_max_chars()
+    # Room for the previous marker plus the complete no-source notice, not for the larger new
+    # state with its added resolved section.
+    provider.max_comment_chars = len(prev_marker) + 250 + overhead
+    provider.publish_persistent_comment_full = MagicMock(return_value=object())
+
+    assert reviewer._publish_no_source_outcome() is True
+
+    provider.publish_persistent_comment_full.assert_called_once()
+    body = provider.publish_persistent_comment_full.call_args.args[0]
+    parsed = parse_review_state(body)
+    assert parsed.valid is True
+    assert parsed.state == previous  # previous marker preserved, state not advanced on overflow
+    assert "No reviewable source changes" in body
+    assert "not an approval" in body
+    assert "`gone.py`" in body
+    assert "..." not in body.split("<!-- pr-agent-review-state", 1)[0]
+    assert old.body.endswith(prev_marker)
+
+
+def test_codex_repro_no_source_overflow_previous_marker_truncation_publishes_standalone(monkeypatch):
+    reviewer, provider, previous, old = _no_source_reviewer(monkeypatch)
+    prev_marker = serialize_review_state(previous)
+    provider.max_comment_chars = 100000
+    overhead = 100000 - reviewer._review_comment_max_chars()
+    # The previous marker fits alone, but appending it to the full notice would truncate the
+    # notice, so the canonical review must stay untouched and a standalone notice is published.
+    provider.max_comment_chars = len(prev_marker) + 5 + overhead
+    provider.publish_persistent_comment_full = MagicMock(return_value=object())
+    provider.publish_comment = MagicMock(return_value=SimpleNamespace(id=1))
+
+    assert reviewer._publish_no_source_outcome() is True
+
+    provider.publish_persistent_comment_full.assert_not_called()
+    provider.publish_comment.assert_called_once()
+    body = provider.publish_comment.call_args.args[0]
+    assert "No reviewable source changes" in body
+    assert "not an approval" in body
+    assert "Standalone PR Review" in body
+    assert PRReviewIdentity.REGULAR.value not in body
+    assert old.body.endswith(prev_marker)
+    assert provider.edited == []
+
+
+def test_codex_repro_no_source_overflow_without_room_publishes_standalone(monkeypatch):
+    reviewer, provider, previous, old = _no_source_reviewer(monkeypatch)
+    prev_marker = serialize_review_state(previous)
+    provider.max_comment_chars = 100000
+    overhead = 100000 - reviewer._review_comment_max_chars()
+    provider.max_comment_chars = max(1, len(prev_marker) - 1) + overhead  # neither marker fits
+    provider.publish_persistent_comment_full = MagicMock(return_value=object())
+    provider.publish_comment = MagicMock(return_value=SimpleNamespace(id=1))
+
+    assert reviewer._publish_no_source_outcome() is True
+
+    provider.publish_persistent_comment_full.assert_not_called()
+    provider.publish_comment.assert_called_once()
+    body = provider.publish_comment.call_args.args[0]
+    assert "No reviewable source changes" in body
+    assert "Standalone PR Review" in body
+    assert PRReviewIdentity.REGULAR.value not in body
+    assert old.body.endswith(prev_marker)
+    assert provider.edited == []
+
+
+@pytest.mark.asyncio
+async def test_codex_repro_no_source_publication_failure_records_command_failure(monkeypatch):
+    reviewer, provider, previous, old = _no_source_reviewer(monkeypatch)
+    provider.publish_persistent_comment_full = MagicMock(return_value=None)
+
+    async def fake_prepare(model):
+        reviewer._review_deleted_files = ["gone.py"]
+        reviewer.remaining_files_list = []
+        reviewer.partial_files_list = []
+        reviewer._review_no_source_only = True
+        reviewer.prediction = None
+
+    async def fake_retry(prepare, model_type=None, git_provider=None):
+        await prepare("gpt-4o")
+
+    reviewer._prepare_prediction = AsyncMock(side_effect=fake_prepare)
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.retry_with_fallback_models", fake_retry)
+    monkeypatch.setattr("pr_agent.commands.pr_reviewer.extract_and_cache_pr_tickets", AsyncMock())
+    init_run_details()
+
+    await reviewer._run_review()
+
+    assert reviewer._review_done is False
+    assert command_failed() is True
+    assert provider.approved == []
+
+
+def test_codex_repro_chunked_cut_legacy_match_not_resolved(monkeypatch):
+    _settings(monkeypatch)
+    previous = reconcile_review_findings(
+        None, [{"path": "app.py", "body": "The lock is never released.", "line_start": 2, "line_end": 2}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    previous["findings"][0].pop("legacy_finding_id")  # pre-anchor state
+    legacy_id = previous["findings"][0]["finding_id"]
+    anchored = {
+        "relevant_file": "app.py", "issue_header": "Possible Issue",
+        "issue_content": "The lock is never released.", "start_line": 2, "end_line": 2,
+        "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+        "anchor_cause": "lock acquired without release",
+    }
+    others = [
+        {"relevant_file": "a.py", "issue_header": "Possible Issue", "issue_content": "other one",
+         "start_line": 1, "end_line": 1},
+        {"relevant_file": "b.py", "issue_header": "Possible Issue", "issue_content": "other two",
+         "start_line": 1, "end_line": 1},
+        {"relevant_file": "c.py", "issue_header": "Possible Issue", "issue_content": "other three",
+         "start_line": 1, "end_line": 1},
+    ]
+    reviewer = _reviewer_for_run(MagicMock())
+    reviewer.review_all_issues = [anchored, *others]  # 4th finding is cut by the merge limit of 3
+    published = [PRReviewer._review_finding_from_issue(item) for item in others]
+
+    kept, dropped = reviewer._chunked_findings_for_state(published, previous)
+    anchored_id = normalize_finding(PRReviewer._review_finding_from_issue(anchored))["finding_id"]
+
+    assert anchored_id in [normalize_finding(item)["finding_id"] for item in kept]
+    assert dropped is False
+    result = reconcile_review_findings(previous, kept, allow_resolution=True, head_sha="head-2")
+    records = {item["path"]: item for item in result.state["findings"]}
+    assert records["app.py"]["state"] == "ACTIVE"
+    assert records["app.py"]["finding_id"] == anchored_id
+    assert records["app.py"]["migrated_from"] == legacy_id
+    assert legacy_id not in result.resolved_ids
+
+
+def test_codex_repro_chunked_cut_legacy_location_match_not_resolved(monkeypatch):
+    _settings(monkeypatch)
+    previous = reconcile_review_findings(
+        None, [{"path": "app.py", "body": "The lock is never released.", "line_start": 2, "line_end": 2}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    previous["findings"][0].pop("legacy_finding_id")
+    legacy_id = previous["findings"][0]["finding_id"]
+    reworded = {
+        "relevant_file": "app.py", "issue_header": "Possible Issue",
+        "issue_content": "Reworded description of the lock defect.", "start_line": 2, "end_line": 2,
+        "anchor_symbol": "_save", "anchor_rule": "unreleased-lock",
+        "anchor_cause": "lock acquired without release",
+    }
+    reviewer = _reviewer_for_run(MagicMock())
+    reviewer.review_all_issues = [reworded]  # cut from publication, still reported by a chunk
+    kept, _dropped = reviewer._chunked_findings_for_state([], previous)
+    reworded_id = normalize_finding(PRReviewer._review_finding_from_issue(reworded))["finding_id"]
+
+    assert reworded_id in [normalize_finding(item)["finding_id"] for item in kept]
+    result = reconcile_review_findings(previous, kept, allow_resolution=True, head_sha="head-2")
+    assert legacy_id not in result.resolved_ids
+    assert result.incomplete is True
+    assert reworded_id in result.ambiguous_ids
+    assert {item["state"] for item in result.state["findings"]} == {"ACTIVE"}
+
+
+def test_codex_repro_same_head_evidence_normalizes_dot_slash_path():
+    from pr_agent.algo.types import FilePatchInfo
+
+    previous = reconcile_review_findings(
+        None, [{"path": "./app.py", "body": "b", "line_start": 2, "line_end": 2,
+                "existing_code": "    lock.release()"}],
+        allow_resolution=False, head_sha="head-1",
+    ).state
+    assert previous["findings"][0]["path"] == "./app.py"
+    finding_id = previous["findings"][0]["finding_id"]
+    diff_file = FilePatchInfo(base_file="", head_file="def save():\n    lock.acquire()\n    return value\n",
+                              patch="", filename="app.py")
+
+    evidence = PRReviewer._same_head_absence_evidence(previous, [], [diff_file])
+
+    assert evidence == {finding_id: "quoted-code-absent"}

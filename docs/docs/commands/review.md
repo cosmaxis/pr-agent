@@ -135,15 +135,15 @@ for the authoritative default values.
   </tr>
   <tr>
     <td><b>persistent_finding_state</b></td>
-    <td>If set to true, PR-Agent persists structured review finding state across complete review runs, so findings can be resolved and reopened. Resolved findings retain the original Markdown formatting of their description. Incremental and partial reviews do not resolve absent findings. Default is true.</td>
+    <td>If set to true, PR-Agent persists structured review finding state across complete review runs, so findings can be resolved and reopened. The review model always reviews the current full diff independently: stored finding prose, including resolved and dismissed findings, is never included in the prompt. Findings are matched to history locally by location and a symbol/rule/cause anchor, keeping legacy prose fingerprints readable for old state; ambiguous matches mark the run incomplete instead of being merged or dropped. An absent finding resolves on a complete review of a different head, or when its whole file is recorded as deleted. On the same head, a finding resolves only through a signed verified retry with deterministic evidence that its trigger is absent at the current head; omission alone keeps it active and marks the run incomplete. Resolved findings retain the original Markdown formatting of their description. Deleted files are metadata, not omitted source. Default is true.</td>
 
   </tr>
   <tr>
     <td><b>max_previous_findings_chars</b></td>
-        <td>Character budget for the findings stored by earlier reviews (requires <code>persistent_finding_state</code>). They are given to the model so it repeats a still-valid finding with its earlier wording instead of re-raising it reworded, and does not re-raise a resolved one unless the code reintroduces it. On GitHub and GitLab, an inline key-issue thread that someone other than PR-Agent resolved is given as dismissed, with its last reply, so the model does not re-raise it unless the code makes it worse. Set to 0 to disable. Default is 8000.
+        <td>Removed in this release: findings stored by earlier reviews are never sent to the review model, so there is no prompt budget to configure.
       On Azure DevOps, verified PR-Agent inline key issues with <code>wontFix</code> or <code>byDesign</code>
-      are also passed as dismissed when the status differs from <code>azure_devops.default_comment_status</code>.
-      A matching default stays an ordinary prior finding. This infers a human decision; Azure does not identify
+      are still inferred as dismissed when the status differs from <code>azure_devops.default_comment_status</code>;
+      they are never sent to the review model. This infers a human decision; Azure does not identify
       the status-changing actor here, and the current default may differ from the default used at creation.
       PR-Agent resolves its posting identity through Azure DevOps. Set
       <code>azure_devops_server.agent_identity</code> to override it or when automatic lookup is unavailable.
@@ -743,6 +743,10 @@ The model can only make the verdict more cautious: it can lower a clean verdict,
   cap, CI and staleness checks remain hard vetoes.
 - `Changed lines within cap` (deterministic): requires total added/removed lines within
   `pr_reviewer.max_changed_lines`. Unavailable line counts fail closed.
+- `Review finding state` (deterministic, shown when it fails): requires the persistent finding-state reconciliation
+  to complete with every earlier finding proven fixed, reopened or deleted, and no finding left `ACTIVE`. Incomplete
+  reconciliation (unverified same-head evidence, ambiguous matches or a missing result), active findings, and a
+  state that could not be read or updated safely hold the verdict at `needs_review` or stricter.
 - `Model merge recommendation` (model, veto only): if the model returns `needs_review` or `changes_required`, the
   verdict cannot be `no_concerns_found`.
 - `Model risk level` (model, veto only): if the model returns `medium` or `high` risk, the verdict cannot be
@@ -815,7 +819,12 @@ GitHub and GitLab approves the exact commit it reviewed only when all of these h
   `require_risk_assessment` must be enabled;
 - the review covered the whole pull request: not an incremental review, no file left out by the ignore rules or the
   file-type filter, no file left out or cut short to fit the model's context, and no part of the diff failed;
-- the review completed and its finding state could be updated.
+- the review completed, its finding state could be updated, and the finding-state reconciliation is complete: no
+  unverified, ambiguous or missing earlier-finding result and no `ACTIVE` finding remains. An incomplete, active or
+  blocked finding state refuses approval and withdraws an earlier approval regardless of the computed verdict or the
+  model's risk level;
+- the start-of-review withdrawal of any earlier PR-Agent approval is confirmed. If that withdrawal fails, raises or
+  cannot be confirmed, the run holds approval without retrying the withdrawal blindly.
 
 Each `/review` run withdraws the approval PR-Agent gave when it starts, and approves again only when it ends with all
 of these holding, so a run that fails or finds a concern leaves no approval behind. On a push, the GitHub App, the

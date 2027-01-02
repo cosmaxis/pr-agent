@@ -207,11 +207,17 @@ def compute_merge_verdict(git_provider: Any,
                           model_recommendation: Any = None,
                           model_risk_level: Any = None,
                           risk_checks: Any = _UNSET,
-                          max_changed_lines: int | None = None) -> dict:
+                          max_changed_lines: int | None = None,
+                          finding_state_blocked: bool = False,
+                          finding_state_incomplete: bool = False,
+                          active_finding_count: int = 0) -> dict:
     """Return the deterministic recommendation plus the checks that decided it.
 
     `risk_checks` lets the caller reuse the row already built for the review, so the diff
     is not scanned twice. Passing `max_changed_lines` overrides the configured cap.
+    `finding_state_blocked` and `finding_state_incomplete` carry the final finding-state
+    reconciliation result; `active_finding_count` counts findings still ACTIVE there. An
+    unreconciled state or any active finding cannot yield a clean recommendation.
     """
     checks = [
         _ci_check(git_provider),
@@ -220,6 +226,13 @@ def compute_merge_verdict(git_provider: Any,
         _risk_check(diff_files, risk_checks),
         _changed_lines_check(diff_files, max_changed_lines),
     ]
+    if finding_state_blocked:
+        checks.append(_check("Review finding state", False, "could not be updated safely"))
+    elif finding_state_incomplete:
+        checks.append(_check("Review finding state", False,
+                             "incomplete: previous findings are unresolved or ambiguous"))
+    elif active_finding_count:
+        checks.append(_check("Review finding state", False, "active findings remain unresolved"))
     failures = [check["name"] for check in checks if not check["passed"]]
     base_rank = 0 if not failures else _RECOMMENDATION_RANK["needs_review"]
 

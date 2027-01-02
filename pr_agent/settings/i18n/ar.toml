@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ عدد النتائج التي عالجتها عم�
 lifecycle_reappeared = "- ↩️ عدد النتائج التي ظهرت مجددًا بعد إصلاح سابق: {count}؛ النتائج: {items}"
 lifecycle_still_open = "- ⏳ عدد النتائج التي لا تزال مفتوحة: {count}"
 lifecycle_new = "- ✚ عدد النتائج الجديدة في هذا التشغيل: {count}"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 alias_notice = "دُمج الأمر /improve في /review وسيُزال في الإصدار القادم."

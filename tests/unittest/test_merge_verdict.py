@@ -216,3 +216,43 @@ def test_with_merge_verdict_drops_keys_that_normalise_to_the_recommendation():
     review = {"Merge_Recommendation": "changes_required", "merge recommendation": "changes_required"}
     updated = _with_merge_verdict(review, _verdict())
     assert list(updated) == ["merge_recommendation", "merge_recommendation_checks"]
+
+
+def test_incomplete_finding_state_blocks_a_clean_low_risk_verdict():
+    result = _verdict(finding_state_incomplete=True)
+
+    assert result["recommendation"] == "needs_review"
+    assert _failed(result) == ["Review finding state"]
+    assert "Review finding state" in result["decided_by"]
+    state_check = next(check for check in result["checks"] if check["name"] == "Review finding state")
+    assert state_check["passed"] is False
+    assert "incomplete" in state_check["detail"]
+
+
+def test_incomplete_finding_state_keeps_a_model_high_risk_veto():
+    result = _verdict(
+        finding_state_incomplete=True,
+        model_recommendation="changes_required",
+        model_risk_level="high",
+    )
+
+    assert result["recommendation"] == "changes_required"
+    assert "Review finding state" in _failed(result)
+
+
+def test_blocked_finding_state_blocks_a_clean_low_risk_verdict():
+    result = _verdict(finding_state_blocked=True)
+
+    assert result["recommendation"] == "needs_review"
+    assert _failed(result) == ["Review finding state"]
+    state_check = next(check for check in result["checks"] if check["name"] == "Review finding state")
+    assert "could not be updated" in state_check["detail"]
+
+
+def test_active_finding_blocks_a_clean_low_risk_verdict():
+    result = _verdict(active_finding_count=2)
+
+    assert result["recommendation"] == "needs_review"
+    assert _failed(result) == ["Review finding state"]
+    state_check = next(check for check in result["checks"] if check["name"] == "Review finding state")
+    assert state_check["detail"] == "active findings remain unresolved"

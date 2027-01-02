@@ -54,6 +54,20 @@ _ALLOWLIST = {
         "pr_agent/algo/ai_handlers/cloud_auth.py",
         "get_aws_region",
     ): "google.auth.aws.AwsSecurityCredentialsSupplier interface method, called by google-auth",
+    (
+        "pr_agent/algo/review_finding_state.py",
+        "render_previous_findings",
+    ): (
+        "Active-only helper for auxiliary finding views; the review prompt no longer "
+        "renders stored findings (CX-35 A1/A3)"
+    ),
+    (
+        "pr_agent/commands/pr_reviewer.py",
+        "_load_dismissed_key_issues",
+    ): (
+        "Provider-neutral dismissed-thread loader for auxiliary finding views; dismissed "
+        "findings are never sent to the model (CX-35 A3)"
+    ),
 }
 
 

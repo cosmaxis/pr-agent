@@ -510,10 +510,10 @@ def test_gitlab_inline_findings_anchor_on_the_commit_diff_refs(inline_settings):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("per_commit", "sees_findings"), [(True, False), (False, True)])
-async def test_per_commit_prompts_get_no_previous_findings(settings, monkeypatch, per_commit, sees_findings):
+@pytest.mark.parametrize("per_commit", [True, False])
+async def test_per_commit_and_full_prompts_get_no_stored_findings(settings, monkeypatch, per_commit):
     monkeypatch.setitem(get_settings().pr_reviewer, "per_commit_review", per_commit)
-    monkeypatch.setattr(PRReviewer, "_load_previous_findings_context", lambda self: "EARLIER-FINDING-MARKER")
+    assert not hasattr(PRReviewer, "_load_previous_findings_context")
     reviewer = _commit_reviewer(monkeypatch, "")
     prompts = []
 
@@ -530,7 +530,10 @@ async def test_per_commit_prompts_get_no_previous_findings(settings, monkeypatch
     await reviewer.run()
 
     assert prompts
-    assert all(("EARLIER-FINDING-MARKER" in prompt) is sees_findings for prompt in prompts)
+    for prompt in prompts:
+        assert "EARLIER-FINDING-MARKER" not in prompt
+        assert "Findings from earlier reviews" not in prompt
+        assert "previous_findings" not in prompt
 
 
 @pytest.mark.asyncio
@@ -947,22 +950,12 @@ async def test_a_full_record_keeps_the_newest_commits(settings, monkeypatch):
         "cap_fallback",
         "incremental_active_fallback",
         "incremental_full_fallback",
-        "retry_after_fetch_error",
     ],
 )
-async def test_per_commit_init_defers_whole_pr_context_until_fallback(settings, monkeypatch, mode):
+async def test_per_commit_init_defers_commit_context_until_fallback(settings, monkeypatch, mode):
     from pr_agent.commands import pr_reviewer as pr_reviewer_module
 
-    findings_loader = MagicMock()
-
-    def load_findings(self):
-        findings_loader()
-        if mode == "retry_after_fetch_error" and findings_loader.call_count == 1:
-            raise RuntimeError("findings read failed")
-        return "" if self.incremental.is_incremental else "DEFERRED-FINDINGS"
-
-    monkeypatch.setattr(PRReviewer, "_load_previous_findings_context", load_findings)
-    if mode in ("cap_fallback", "retry_after_fetch_error"):
+    if mode == "cap_fallback":
         monkeypatch.setitem(get_settings().pr_reviewer, "max_commits_per_review", 1)
 
     if mode in ("incremental_active_fallback", "incremental_full_fallback"):
@@ -1007,59 +1000,36 @@ async def test_per_commit_init_defers_whole_pr_context_until_fallback(settings, 
         provider = reviewer.git_provider
         provider.get_commit_messages.return_value = "DEFERRED-COMMIT-MESSAGES"
 
-    findings_loader.assert_not_called()
     provider.get_commit_messages.assert_not_called()
-    assert reviewer.vars["previous_findings"] == ""
+    assert "previous_findings" not in reviewer.vars
     assert reviewer.vars["commit_messages_str"] == ""
 
     if mode == "unsupported_fallback":
         provider.get_pr_commits.return_value = None
-    elif mode in ("cap_fallback", "retry_after_fetch_error"):
+    elif mode == "cap_fallback":
         provider.get_pr_commits.return_value = [A, B]
         provider.set_commit_review_scope.side_effect = lambda commit, _: _fingerprint(commit.sha)
 
     captured_vars = []
 
     async def predict(prepare, **_):
-        captured_vars.append((reviewer.vars["previous_findings"], reviewer.vars["commit_messages_str"]))
+        captured_vars.append(reviewer.vars["commit_messages_str"])
         reviewer.prediction = CLEAN
 
     monkeypatch.setattr(pr_reviewer_module, "retry_with_fallback_models", predict)
     init_run_details()
-    if mode == "retry_after_fetch_error":
-        monkeypatch.setitem(get_settings().config, "propagate_command_errors", True)
-        provider.get_commit_messages.side_effect = [RuntimeError("commits read failed"), "DEFERRED-COMMIT-MESSAGES"]
-
-        with pytest.raises(RuntimeError, match="findings read failed"):
-            await reviewer.run()
-        assert reviewer._deferred_previous_findings is True
-        assert reviewer._deferred_commit_messages is True
-
-        with pytest.raises(RuntimeError, match="commits read failed"):
-            await reviewer.run()
-        assert reviewer._deferred_previous_findings is False
-        assert reviewer._deferred_commit_messages is True
-        assert reviewer.vars["previous_findings"] == "DEFERRED-FINDINGS"
-
+    if mode == "per_commit":
         await reviewer.run()
-        assert findings_loader.call_count == 2
-        assert provider.get_commit_messages.call_count == 2
-        assert captured_vars == [("DEFERRED-FINDINGS", "DEFERRED-COMMIT-MESSAGES")]
-    elif mode == "per_commit":
-        await reviewer.run()
-        findings_loader.assert_not_called()
         provider.get_commit_messages.assert_not_called()
-        assert captured_vars == [("", "")]
+        assert captured_vars == [""]
     elif mode == "incremental_active_fallback":
         await reviewer.run()
-        findings_loader.assert_called_once()
         provider.get_commit_messages.assert_not_called()
-        assert captured_vars == [("", "")]
+        assert captured_vars == [""]
     else:
         await reviewer.run()
-        findings_loader.assert_called_once()
         provider.get_commit_messages.assert_called_once()
-        assert captured_vars == [("DEFERRED-FINDINGS", "DEFERRED-COMMIT-MESSAGES")]
+        assert captured_vars == ["DEFERRED-COMMIT-MESSAGES"]
 
 
 def test_github_commit_scope_uses_single_request_and_paginates_over_300_files():

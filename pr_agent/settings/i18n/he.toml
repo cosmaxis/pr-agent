@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ ממצאים שטופלו בעדכוני הקוד �
 lifecycle_reappeared = "- ↩️ ממצאים שהופיעו שוב לאחר תיקון קודם: {count} — {items}"
 lifecycle_still_open = "- ⏳ ממצאים שעדיין פתוחים: {count}"
 lifecycle_new = "- ✚ ממצאים חדשים שהתגלו בהרצה זו: {count}"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 alias_notice = "הפקודה /improve מוזגה לתוך /review ותוסר בגרסה הבאה."

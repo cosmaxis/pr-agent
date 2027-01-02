@@ -12,6 +12,8 @@ CLEAN = {
     "failed_chunk_count": 0,
     "partial_review_error": None,
     "state_blocked": False,
+    "incomplete_finding_state": False,
+    "active_finding_count": 0,
 }
 
 
@@ -33,9 +35,27 @@ def test_all_conditions_clean_allows_approval():
         ({"failed_chunk_count": 1}, "part of the diff was not reviewed"),
         ({"partial_review_error": RuntimeError("fallbacks exhausted")}, "part of the diff was not reviewed"),
         ({"state_blocked": True}, "review finding state could not be updated"),
+        ({"incomplete_finding_state": True}, "review finding state is incomplete"),
+        ({"active_finding_count": 1}, "active review findings remain unresolved"),
     ],
 )
 def test_each_failing_condition_refuses_with_its_reason(override, reason):
     allowed, why = approval_allowed(**{**CLEAN, **override})
     assert allowed is False
     assert reason in why
+
+
+def test_incomplete_state_vetoes_even_a_clean_low_risk_review():
+    allowed, why = approval_allowed(
+        **{**CLEAN, "verdict": "no_concerns_found", "model_risk_level": "low", "incomplete_finding_state": True}
+    )
+    assert allowed is False
+    assert "incomplete" in why
+
+
+def test_incomplete_state_stays_refused_when_the_model_reports_high_risk():
+    allowed, _why = approval_allowed(
+        **{**CLEAN, "verdict": "changes_required", "model_merge_recommendation": "changes_required",
+           "model_risk_level": "high", "incomplete_finding_state": True}
+    )
+    assert allowed is False

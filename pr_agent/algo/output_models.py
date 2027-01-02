@@ -24,6 +24,9 @@ class KeyIssuesComponentLink(BaseModel):
     existing_code: str | None = None
     improved_code: str | None = None
     confidence: int | None = Field(default=None, ge=0, le=10)
+    anchor_symbol: str | None = None
+    anchor_rule: str | None = None
+    anchor_cause: str | None = None
 
 
 class TodoSection(BaseModel):

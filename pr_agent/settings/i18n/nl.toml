@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ Opgelost door de sindsdien gepushte wijzigingen: {c
 lifecycle_reappeared = "- ↩️ Opnieuw verschenen na een eerdere oplossing: {count} — {items}"
 lifecycle_still_open = "- ⏳ Nog openstaand: {count}"
 lifecycle_new = "- ✚ Nieuw gevonden tijdens deze uitvoering: {count}"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 alias_notice = "/improve is samengevoegd met /review en wordt in de volgende versie verwijderd."

@@ -1,14 +1,11 @@
 """Azure dismissal inference uses explicit status, verified roots, and the creation-default guard."""
-import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from pr_agent.algo.comment_identity import PRReviewHeader
 from pr_agent.algo.findings import Finding
 from pr_agent.algo.inline_comment_dedup import key_issue_body_with_markers
-from pr_agent.algo.review_finding_state import reconcile_review_findings, serialize_review_state
 from pr_agent.commands.pr_reviewer import PRReviewer
 from pr_agent.config_loader import get_settings
 from pr_agent.git_providers.azuredevops_provider import AzureDevopsProvider
@@ -175,28 +172,15 @@ def test_sdk_objects_and_failed_thread_read(provider):
     assert reviewer(provider)._load_dismissed_key_issues() == []
 
 
-@pytest.mark.parametrize("default,expected", [("closed", "dismissed"), ("wontFix", "active")])
-def test_previous_findings_context_uses_azure_cached_threads(provider, monkeypatch, default, expected):
+@pytest.mark.parametrize("default,expected", [("closed", 1), ("wontFix", 0)])
+def test_dismissed_threads_use_azure_cached_threads(provider, monkeypatch, default, expected):
     settings = get_settings()
     monkeypatch.setitem(settings.azure_devops, "default_comment_status", default)
-    monkeypatch.setitem(settings.config, "publish_output", True)
-    monkeypatch.setitem(settings.pr_reviewer, "persistent_comment", True)
-    monkeypatch.setitem(settings.pr_reviewer, "persistent_finding_state", True)
-    monkeypatch.setitem(settings.pr_reviewer, "max_previous_findings_chars", 8000)
-    state = reconcile_review_findings(
-        None, [{"path": "app.py", "body": BODY, "line_start": 2, "line_end": 2}],
-        allow_resolution=False, head_sha="head-1").state
-    review_body = f"{PRReviewHeader.REGULAR.value} 🔍\n\nold review\n\n{serialize_review_state(state)}"
     provider._threads_cache = [
-        {"id": 2, "comments": [{"id": 1, "author": {"id": BOT}, "content": review_body}]}, thread()]
+        {"id": 2, "comments": [{"id": 1, "author": {"id": BOT}, "content": "review"}]}, thread()]
     instance = reviewer(provider)
-    context = instance._load_previous_findings_context()
-    assert len(context) <= 8000
-    entries = json.loads(context)
-    assert len(entries) == 1
-    assert entries[0]["state"] == expected
-    assert entries[0]["relevant_file"] == "app.py"
-    assert entries[0]["issue_content"] == "The lock is never released."
+
+    dismissed = instance._load_dismissed_key_issues()
+
+    assert len(dismissed) == expected
     provider.azure_devops_client.get_threads.assert_not_called()
-    instance.incremental.is_incremental = True
-    assert instance._load_previous_findings_context() == ""

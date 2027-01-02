@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ उसके बाद किए गए push से
 lifecycle_reappeared = "- ↩️ पहले सुधार के बाद फिर से सामने आए निष्कर्षों की संख्या: {count}; निष्कर्ष: {items}"
 lifecycle_still_open = "- ⏳ अब भी खुले निष्कर्षों की संख्या: {count}"
 lifecycle_new = "- ✚ इस बार मिले नए निष्कर्षों की संख्या: {count}"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 alias_notice = "/improve को /review में मिला दिया गया है और अगले संस्करण में हटा दिया जाएगा।"

@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ แก้ไขแล้วด้วยการ pu
 lifecycle_reappeared = "- ↩️ กลับมาพบอีกหลังจากเคยแก้ไขแล้ว: {count} รายการ: {items}"
 lifecycle_still_open = "- ⏳ ยังไม่แก้ไข: {count} รายการ"
 lifecycle_new = "- ✚ พบใหม่ในการทำงานครั้งนี้: {count} รายการ"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 alias_notice = "คำสั่ง /improve ถูกรวมเข้ากับ /review แล้ว และจะถูกนำออกในเวอร์ชันถัดไป"

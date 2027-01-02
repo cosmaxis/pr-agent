@@ -22,6 +22,7 @@ lifecycle_addressed = "- ✅ Az azóta végzett pushokkal megoldott észrevétel
 lifecycle_reappeared = "- ↩️ Egy korábbi javítás után újra megjelent észrevételek száma: {count}; észrevételek: {items}"
 lifecycle_still_open = "- ⏳ A még nyitott észrevételek száma: {count}"
 lifecycle_new = "- ✚ Az ebben a futásban talált új észrevételek száma: {count}"
+lifecycle_incomplete = "- ⚠️ {count} history match(es) ambiguous or unverified; this review is incomplete: {items}"
 
 [improve]
 alias_notice = "Az /improve beolvadt a /review parancsba, és a következő verzióban eltávolítjuk."
