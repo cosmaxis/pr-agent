@@ -1,4 +1,5 @@
 import json
+from itertools import permutations
 
 import pytest
 
@@ -1368,3 +1369,149 @@ def test_codex_repro_near_collision_both_reported_not_ambiguous():
     assert run5.incomplete is True
     assert records5[ids[10]]["state"] == "ACTIVE"
     assert records5[ids[12]]["state"] == "ACTIVE"
+
+
+def _anchored_at(line, body="Lock held on return"):
+    return {
+        "path": "app.py",
+        "body": body,
+        "line_start": line,
+        "line_end": line + 1,
+        "anchor_symbol": "save",
+        "anchor_rule": "missing-release",
+        "anchor_cause": "lock acquired without release",
+        "existing_code": "    lock.acquire()\n    return value",
+    }
+
+
+def _seed_legacy_prose_collision(order=(10, 13, 100), include_legacy=True):
+    records = {
+        10: _anchored_at(10, "Different prose"),
+        13: _anchored_at(13, "Other prose"),
+        100: {"path": "app.py", "body": "Lock held on return", "line_start": 100, "line_end": 101},
+    }
+    selected = [records[line] for line in order if line != 100 or include_legacy]
+    return reconcile_review_findings(None, selected, allow_resolution=False, head_sha="a").state
+
+
+def test_legacy_prose_does_not_suppress_near_anchored_candidates():
+    current = _anchored_at(11)
+    current_id = normalize_finding(current)["finding_id"]
+
+    for include_legacy in (True, False):
+        seed = _seed_legacy_prose_collision(include_legacy=include_legacy)
+        parsed = parse_review_state("review\n\n" + serialize_review_state(seed))
+        assert parsed.valid is True
+
+        run = reconcile_review_findings(
+            parsed.state, [current], allow_resolution=True, head_sha="b",
+        )
+
+        assert run.incomplete is True
+        assert run.ambiguous_ids == (current_id,)
+        assert run.resolved_ids == ()
+        assert run.migrated_ids == ()
+        states = {item["line_start"]: item["state"] for item in run.state["findings"]}
+        assert states[10] == "ACTIVE"
+        assert states[13] == "ACTIVE"
+        assert states[11] == "ACTIVE"
+        if include_legacy:
+            assert states[100] == "ACTIVE"
+        else:
+            assert 100 not in states
+        assert parse_review_state("review\n\n" + serialize_review_state(run.state)).valid is True
+
+
+def test_legacy_prose_collision_ambiguity_is_order_independent():
+    current = _anchored_at(11)
+    current_id = normalize_finding(current)["finding_id"]
+
+    for order in permutations((10, 13, 100)):
+        seed = _seed_legacy_prose_collision(order=order, include_legacy=True)
+        parsed = parse_review_state("review\n\n" + serialize_review_state(seed))
+        assert parsed.valid is True
+
+        run = reconcile_review_findings(
+            parsed.state, [current], allow_resolution=True, head_sha="b",
+        )
+
+        assert run.incomplete is True
+        assert run.ambiguous_ids == (current_id,)
+        assert run.resolved_ids == ()
+        states = {item["line_start"]: item["state"] for item in run.state["findings"]}
+        assert states[10] == "ACTIVE"
+        assert states[13] == "ACTIVE"
+        assert states[100] == "ACTIVE"
+
+
+def test_legacy_location_alone_does_not_suppress_near_anchored_candidates():
+    seed = reconcile_review_findings(
+        None,
+        [
+            _anchored_at(10, "Different prose"),
+            _anchored_at(13, "Other prose"),
+            {"path": "app.py", "body": "Unrelated old note", "line_start": 11, "line_end": 12},
+        ],
+        allow_resolution=False, head_sha="a",
+    ).state
+    current = _anchored_at(11)
+    current_id = normalize_finding(current)["finding_id"]
+
+    run = reconcile_review_findings(seed, [current], allow_resolution=True, head_sha="b")
+
+    assert run.incomplete is True
+    assert run.ambiguous_ids == (current_id,)
+    assert run.resolved_ids == ()
+    states = {item["line_start"]: item["state"] for item in run.state["findings"]}
+    assert states[10] == "ACTIVE"
+    assert states[13] == "ACTIVE"
+    assert states[11] == "ACTIVE"
+
+
+def test_legacy_only_prose_match_still_migrates_to_anchor_identity():
+    legacy = {"path": "app.py", "body": "Lock held on return", "line_start": 2, "line_end": 2}
+    state = reconcile_review_findings(None, [legacy], allow_resolution=False, head_sha="a").state
+    old_id = state["findings"][0]["finding_id"]
+    current = _anchored_at(2)
+
+    run = reconcile_review_findings(state, [current], allow_resolution=True, head_sha="b")
+
+    assert run.incomplete is False
+    assert run.resolved_ids == ()
+    assert len(run.state["findings"]) == 1
+    record = run.state["findings"][0]
+    assert record["finding_id"] == normalize_finding(current)["finding_id"]
+    assert record["migrated_from"] == old_id
+    assert record["state"] == "ACTIVE"
+
+
+def test_exact_anchored_range_and_identity_controls_still_suppress_near_candidates():
+    seed = reconcile_review_findings(
+        None, [_anchored_at(10, "First prose"), _anchored_at(13, "Second prose")],
+        allow_resolution=False, head_sha="a",
+    ).state
+
+    # Exact anchored range for line 10: line 13, near but not reported, resolves normally.
+    exact = reconcile_review_findings(
+        seed, [_anchored_at(10, "Exact reword")], allow_resolution=True, head_sha="b",
+    )
+    assert exact.incomplete is False
+    assert exact.ambiguous_ids == ()
+    exact_states = {item["line_start"]: item for item in exact.state["findings"]}
+    assert exact_states[10]["state"] == "ACTIVE"
+    assert exact_states[10]["body"] == "Exact reword"
+    assert exact_states[13]["state"] == "RESOLVED"
+
+    # Both nearby findings re-reported reworded, in either order: each exact anchored identity
+    # suppresses the other's near candidate and both update without ambiguity.
+    for order in permutations((10, 13)):
+        current = [_anchored_at(line, f"Reword {line}") for line in order]
+        run = reconcile_review_findings(seed, current, allow_resolution=True, head_sha="b")
+        assert run.incomplete is False
+        assert run.ambiguous_ids == ()
+        assert run.resolved_ids == ()
+        records = {item["line_start"]: item for item in run.state["findings"]}
+        assert records[10]["state"] == "ACTIVE"
+        assert records[10]["body"] == "Reword 10"
+        assert records[13]["state"] == "ACTIVE"
+        assert records[13]["body"] == "Reword 13"

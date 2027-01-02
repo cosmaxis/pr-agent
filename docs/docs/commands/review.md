@@ -744,9 +744,9 @@ The model can only make the verdict more cautious: it can lower a clean verdict,
 - `Changed lines within cap` (deterministic): requires total added/removed lines within
   `pr_reviewer.max_changed_lines`. Unavailable line counts fail closed.
 - `Review finding state` (deterministic, shown when it fails): requires the persistent finding-state reconciliation
-  to complete with every earlier finding proven fixed, reopened or deleted. Incomplete reconciliation (unverified
-  same-head evidence, ambiguous matches or a missing result), and a state that could not be read or updated safely,
-  hold the verdict at `needs_review` or stricter.
+  to complete with every earlier finding proven fixed, reopened or deleted, and no finding left `ACTIVE`. Incomplete
+  reconciliation (unverified same-head evidence, ambiguous matches or a missing result), active findings, and a
+  state that could not be read or updated safely hold the verdict at `needs_review` or stricter.
 - `Model merge recommendation` (model, veto only): if the model returns `needs_review` or `changes_required`, the
   verdict cannot be `no_concerns_found`.
 - `Model risk level` (model, veto only): if the model returns `medium` or `high` risk, the verdict cannot be
@@ -820,8 +820,11 @@ GitHub and GitLab approves the exact commit it reviewed only when all of these h
 - the review covered the whole pull request: not an incremental review, no file left out by the ignore rules or the
   file-type filter, no file left out or cut short to fit the model's context, and no part of the diff failed;
 - the review completed, its finding state could be updated, and the finding-state reconciliation is complete: no
-  unverified, ambiguous or missing earlier-finding result remains. An incomplete or blocked finding state refuses
-  approval and withdraws an earlier approval regardless of the computed verdict or the model's risk level.
+  unverified, ambiguous or missing earlier-finding result and no `ACTIVE` finding remains. An incomplete, active or
+  blocked finding state refuses approval and withdraws an earlier approval regardless of the computed verdict or the
+  model's risk level;
+- the start-of-review withdrawal of any earlier PR-Agent approval is confirmed. If that withdrawal fails, raises or
+  cannot be confirmed, the run holds approval without retrying the withdrawal blindly.
 
 Each `/review` run withdraws the approval PR-Agent gave when it starts, and approves again only when it ends with all
 of these holding, so a run that fails or finds a concern leaves no approval behind. On a push, the GitHub App, the

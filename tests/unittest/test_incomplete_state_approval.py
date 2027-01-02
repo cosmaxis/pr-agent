@@ -79,6 +79,7 @@ class Provider:
         self.edited = []
         self.removed = []
         self.merge_statuses = []
+        self.structured = []
 
     def get_files(self):
         return ["app.py"]
@@ -115,6 +116,9 @@ class Provider:
 
     def get_comment_url(self, comment):
         return "https://example.test/comment/1"
+
+    def get_line_link(self, *args, **kwargs):
+        return "https://example.test/app.py"
 
     def edit_comment(self, comment, body):
         comment.body = body
@@ -159,6 +163,9 @@ class Provider:
     def publish_merge_recommendation_status(self, recommendation):
         self.merge_statuses.append(recommendation)
         return True
+
+    def publish_structured_review(self, data):
+        self.structured.append(data)
 
 
 def make_reviewer(provider):
@@ -228,9 +235,15 @@ def _prediction(risk, recommendation, issues=()):
     return "\n".join(lines) + "\n"
 
 
-async def _run_case(monkeypatch, provider, risk="low", recommendation="no_concerns_found", issues=()):
+async def _run_case(monkeypatch, provider, risk="low", recommendation="no_concerns_found", issues=(),
+                    limit=None, verified_same_head=True, revoke=None):
     _configure(monkeypatch)
+    if limit is not None:
+        provider.max_comment_chars = limit
+    if revoke is not None:
+        provider.revoke_auto_approval = revoke
     reviewer = make_reviewer(provider)
+    reviewer.verified_same_head = verified_same_head
     prediction = _prediction(risk, recommendation, issues)
 
     async def fake_prepare(model):
@@ -324,6 +337,41 @@ async def test_ambiguous_finding_state_blocks_approval_and_preserves_findings(mo
 
 
 @pytest.mark.asyncio
+async def test_legacy_prose_near_collision_blocks_approval_and_preserves_findings(monkeypatch):
+    previous = reconcile_review_findings(
+        None,
+        [
+            dict(finding(10), body="Different prose"),
+            dict(finding(13), body="Other prose"),
+            {"path": "app.py", "body": "Lock held on return", "line_start": 100, "line_end": 101},
+        ],
+        allow_resolution=False, head_sha=HEAD,
+    ).state
+    content = "def save():\n    lock.acquire()\n    return value\n"
+    provider = Provider(previous, content)
+
+    reviewer = await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found",
+        issues=(issue(11),),
+    )
+
+    result = reviewer._review_state_result
+    assert result is not None and result.incomplete is True
+    assert result.ambiguous_ids
+    assert result.resolved_ids == ()
+    assert reviewer._merge_recommendation_status == "needs_review"
+    assert provider.merge_statuses == ["needs_review"]
+    assert provider.approvals == []
+    assert len(provider.revocations) == 2
+    assert "incomplete" in provider.revocations[-1]
+    published_state = _published_state(provider)
+    states = {item["line_start"]: item["state"] for item in published_state["findings"]}
+    assert states[10] == "ACTIVE"
+    assert states[13] == "ACTIVE"
+    assert states[100] == "ACTIVE"
+
+
+@pytest.mark.asyncio
 async def test_clean_resolved_same_head_still_approves(monkeypatch):
     previous = reconcile_review_findings(None, [finding(2)], allow_resolution=False, head_sha=HEAD).state
     finding_id = previous["findings"][0]["finding_id"]
@@ -399,3 +447,221 @@ async def test_oversized_state_marker_blocks_approval_and_holds_verdict(monkeypa
     assert "could not be updated" in provider.revocations[-1]
     bodies = [body for body, _tmp, _kw in provider.published]
     assert any("held at `needs_review`" in body for body in bodies)
+
+
+@pytest.mark.asyncio
+async def test_contradictory_active_finding_clean_low_refuses_without_collision(monkeypatch):
+    previous = reconcile_review_findings(None, [finding(2)], allow_resolution=False, head_sha=HEAD).state
+    finding_id = previous["findings"][0]["finding_id"]
+    content = "def save():\n    lock.acquire()\n    return value\n"
+    provider = Provider(previous, content)
+
+    reviewer = await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found",
+        verified_same_head=False,
+    )
+
+    result = reviewer._review_state_result
+    assert result is not None
+    assert result.incomplete is False
+    assert result.state["findings"][0]["finding_id"] == finding_id
+    assert result.state["findings"][0]["state"] == "ACTIVE"
+    assert reviewer._merge_recommendation_status == "needs_review"
+    assert provider.merge_statuses == ["needs_review"]
+    assert provider.approvals == []
+    assert len(provider.revocations) == 2
+    assert "active review findings remain unresolved" in provider.revocations[-1]
+    body = provider.comments[0].body
+    assert "Review finding state" in body
+    assert "active findings remain unresolved" in body
+    assert _published_state(provider)["findings"][0]["state"] == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_reported_finding_with_clean_low_recommendation_refuses(monkeypatch):
+    previous = reconcile_review_findings(None, [], allow_resolution=False, head_sha=HEAD).state
+    content = "def save():\n    lock.acquire()\n    return value\n"
+    provider = Provider(previous, content)
+
+    reviewer = await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found",
+        issues=(issue(20),),
+    )
+
+    result = reviewer._review_state_result
+    assert result is not None
+    assert result.incomplete is False
+    assert any(item["state"] == "ACTIVE" for item in result.state["findings"])
+    assert reviewer._merge_recommendation_status == "needs_review"
+    assert provider.merge_statuses == ["needs_review"]
+    assert provider.approvals == []
+    assert len(provider.revocations) == 2
+    assert "active review findings remain unresolved" in provider.revocations[-1]
+    assert _published_state(provider)["findings"][0]["state"] == "ACTIVE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [200, 702, 707, 712, 722, 742])
+async def test_overflow_emits_consistent_non_clean_standalone_warning(monkeypatch, limit):
+    previous = reconcile_review_findings(None, [finding(2)], allow_resolution=False, head_sha=HEAD).state
+    provider = Provider(previous, "def save():\n    return 2\n")
+
+    reviewer = await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found", limit=limit,
+    )
+
+    assert reviewer._review_state_blocked is True
+    assert reviewer._review_state_block_reason == "state_size"
+    assert reviewer._review_state_result is None
+    assert reviewer._review_state_preserved is False
+    assert reviewer._merge_recommendation_status == "needs_review"
+    assert provider.merge_statuses == ["needs_review"]
+    assert provider.approvals == []
+    assert len(provider.revocations) == 2
+    assert "could not be updated" in provider.revocations[-1]
+    # Earlier authoritative state stays untouched; previous marker remains canonical.
+    assert provider.edited == []
+    assert parse_review_state(provider.comments[0].body).state == previous
+    # Structured output carries the same held verdict and failed state check.
+    assert len(provider.structured) == 1
+    structured_review = provider.structured[0]["review"]
+    assert structured_review["merge_recommendation"] == "needs_review"
+    assert any(
+        check["name"] == "Review finding state" and check["passed"] is False
+        for check in structured_review["merge_recommendation_checks"]
+    )
+    # The standalone warning comment is complete, non-clean and carries no state marker.
+    bodies = [body for body, temporary, _kw in provider.published if not temporary]
+    assert len(bodies) == 1
+    body = bodies[0]
+    assert body.startswith("## Standalone PR Review")
+    assert "Merge recommendation: Needs review" in body
+    assert "Merge recommendation: No concerns found" not in body
+    assert "Review finding state: could not be updated safely" in body
+    assert "held at `needs_review`" in body
+    assert "No issues found." in body
+    assert "pr-agent-review-state" not in body
+
+
+@pytest.mark.asyncio
+async def test_overflow_preserves_previous_marker_when_full_body_can_coexist(monkeypatch):
+    previous = reconcile_review_findings(None, [finding(2)], allow_resolution=False, head_sha=HEAD).state
+    content = "def save():\n    lock.acquire()\n    return value\n"
+    provider = Provider(previous, content)
+    issues = tuple(issue(20 + index, "lock acquired without release") for index in range(4))
+
+    reviewer = await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found",
+        issues=issues, limit=2565,
+    )
+
+    assert reviewer._review_state_blocked is True
+    assert reviewer._review_state_block_reason == "state_size"
+    assert reviewer._review_state_result is None
+    assert reviewer._review_state_preserved is True
+    assert reviewer._merge_recommendation_status == "needs_review"
+    assert provider.merge_statuses == ["needs_review"]
+    assert provider.approvals == []
+    assert len(provider.revocations) == 2
+    assert len(provider.edited) == 1
+    body = provider.edited[0][1]
+    assert parse_review_state(body).state == previous
+    assert "Merge recommendation: Needs review" in body
+    assert "Merge recommendation: No concerns found" not in body
+    assert "Review finding state" in body
+    assert "could not be updated safely" in body
+    assert "held at `needs_review`" in body
+    assert len(provider.structured) == 1
+    assert provider.structured[0]["review"]["merge_recommendation"] == "needs_review"
+    assert any(
+        check["name"] == "Review finding state" and check["passed"] is False
+        for check in provider.structured[0]["review"]["merge_recommendation_checks"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_clean_resolved_run_holds_when_start_withdrawal_is_unconfirmed(monkeypatch):
+    previous = reconcile_review_findings(None, [finding(2)], allow_resolution=False, head_sha=HEAD).state
+    provider = Provider(previous, "def save():\n    return 2\n")
+    calls = []
+
+    def unconfirmed(body=""):
+        calls.append(body)
+        return False
+
+    reviewer = await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found",
+        revoke=unconfirmed,
+    )
+
+    assert reviewer._review_state_result is not None
+    assert reviewer._review_state_result.incomplete is False
+    assert reviewer._merge_recommendation_status == "no_concerns_found"
+    assert provider.approvals == []
+    assert len(calls) == 1  # no blind retry of an unconfirmed withdrawal
+    assert reviewer._review_done is True
+
+
+@pytest.mark.asyncio
+async def test_clean_resolved_run_holds_when_start_withdrawal_raises(monkeypatch):
+    previous = reconcile_review_findings(None, [finding(2)], allow_resolution=False, head_sha=HEAD).state
+    provider = Provider(previous, "def save():\n    return 2\n")
+    calls = []
+
+    def raising(body=""):
+        calls.append(body)
+        raise RuntimeError("revoke down")
+
+    reviewer = await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found",
+        revoke=raising,
+    )
+
+    assert reviewer._review_state_result is not None
+    assert reviewer._review_state_result.incomplete is False
+    assert provider.approvals == []
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_clean_resolved_run_holds_when_start_withdrawal_readback_is_uncertain(monkeypatch):
+    previous = reconcile_review_findings(None, [finding(2)], allow_resolution=False, head_sha=HEAD).state
+    provider = Provider(previous, "def save():\n    return 2\n")
+    calls = []
+
+    def uncertain(body=""):
+        calls.append(body)
+
+    await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found",
+        revoke=uncertain,
+    )
+
+    assert provider.approvals == []
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["false", "raise"])
+async def test_failed_refusal_withdrawal_still_never_approves(monkeypatch, failure):
+    previous = reconcile_review_findings(None, [finding(2)], allow_resolution=False, head_sha=HEAD).state
+    provider = Provider(previous, "def save():\n    lock.acquire()\n    return value\n")
+    calls = []
+
+    def revoke(body=""):
+        calls.append(body)
+        if len(calls) == 1:
+            return True
+        if failure == "raise":
+            raise RuntimeError("refusal revoke down")
+        return False
+
+    reviewer = await _run_case(
+        monkeypatch, provider, risk="low", recommendation="no_concerns_found",
+        revoke=revoke,
+    )
+
+    assert reviewer._review_state_result is not None
+    assert reviewer._review_state_result.incomplete is True
+    assert provider.approvals == []
+    assert len(calls) == 2

@@ -1140,7 +1140,7 @@ async def test_oversized_new_state_keeps_review_publishable_without_marker(monke
     assert push_outputs.call_args.kwargs["markdown"] == review
 
 
-def test_oversized_new_state_preserves_previous_valid_marker(monkeypatch):
+def test_oversized_new_state_emits_standalone_warning_instead_of_truncating(monkeypatch):
     settings = _settings(monkeypatch)
     monkeypatch.setitem(settings.pr_reviewer, "num_max_findings", 100)
     previous = reconcile_review_findings(
@@ -1173,13 +1173,17 @@ def test_oversized_new_state_preserves_previous_valid_marker(monkeypatch):
     ):
         review = reviewer._prepare_pr_review()
 
+    # The previous marker cannot coexist with the complete body and warning inside the
+    # limit, so the canonical comment stays untouched and a standalone warning is emitted.
     parsed = parse_review_state(review)
-    assert parsed.valid is True
-    assert parsed.state == previous
+    assert parsed.present is False
+    assert parsed.state is None
     assert reviewer._review_state_result is None
-    assert reviewer._review_state_preserved is True
+    assert reviewer._review_state_preserved is False
     assert reviewer._review_state_block_reason == "state_size"
     assert "human review" in review
+    assert "Review finding state could not be updated safely" in review
+    assert serialize_review_state(previous) not in review
 
 
 @pytest.mark.asyncio
@@ -1304,20 +1308,23 @@ async def test_oversized_state_degradation_is_safe_on_the_next_run(monkeypatch):
     first_reviewer = _reviewer(provider)
     first_review = await run_review(first_reviewer)
     first_state = parse_review_state(first_review)
-    assert first_state.valid is True
-    assert first_state.state["findings"][0]["state"] == "ACTIVE"
+    assert first_state.present is False
+    assert first_state.state is None
+    assert first_reviewer._review_state_result is None
+    assert first_reviewer._review_state_preserved is False
     assert first_reviewer._review_state_block_reason == "state_size"
+    assert "Review finding state could not be updated safely" in first_review
+    assert parse_review_state(old.body).state["findings"][0]["state"] == "ACTIVE"
 
-    provider.get_issue_comments.return_value = [
-        SimpleNamespace(body=first_review, user=SimpleNamespace(login="agent"))
-    ]
+    # The canonical comment (and its previous marker) is untouched, so the next run
+    # loads the same authoritative state and remains safe on the same overflow path.
     second_reviewer = _reviewer(provider)
     second_review = await run_review(second_reviewer)
-    second_state = parse_review_state(second_review)
 
-    assert second_state.valid is True
-    assert second_state.state["findings"][0]["state"] == "ACTIVE"
+    assert parse_review_state(second_review).present is False
+    assert second_reviewer._review_state_result is None
     assert second_reviewer._review_state_block_reason == "state_size"
+    assert "Review finding state could not be updated safely" in second_review
 
 
 class _ReviewRunProvider:

@@ -369,9 +369,11 @@ def _match_current_to_previous(
     for finding in current:
         finding_id = finding["finding_id"]
         candidates: dict[str, str] = {}
+        exact_anchor_identity = False
         previous = previous_by_id.get(finding_id)
         if previous is not None:
             candidates[previous["finding_id"]] = "id"
+            exact_anchor_identity = _finding_has_anchor(previous)
         for previous in previous_by_legacy.get(finding["legacy_finding_id"], []):
             candidates.setdefault(previous["finding_id"], "legacy")
         if _finding_has_anchor(finding):
@@ -393,13 +395,14 @@ def _match_current_to_previous(
                     exact_matches.append(previous)
                 elif _near_line_ranges(_finding_range(previous), _finding_range(finding)):
                     near_matches.append(previous)
-            # Only the same location is the same defect. An exact id or exact range match
-            # suppresses near-tolerance candidates; near records are used only when nothing
-            # exact matched, so two colliding findings within tolerance do not turn ambiguous
-            # when both are reported again.
+            # Only a verified exact anchored identity or exact anchored range may suppress
+            # nearby anchored candidates. Legacy prose or location candidates alone never
+            # suppress them: nearby anchored records stay competing candidates, so the match
+            # is reported ambiguous instead of silently resolving them.
+            exact_anchor_match = exact_anchor_identity or bool(exact_matches)
             for previous in exact_matches:
                 candidates.setdefault(previous["finding_id"], "anchor")
-            if not candidates:
+            if not exact_anchor_match:
                 for previous in near_matches:
                     candidates.setdefault(previous["finding_id"], "anchor")
         if not candidates:

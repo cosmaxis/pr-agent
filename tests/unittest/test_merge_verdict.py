@@ -247,3 +247,12 @@ def test_blocked_finding_state_blocks_a_clean_low_risk_verdict():
     assert _failed(result) == ["Review finding state"]
     state_check = next(check for check in result["checks"] if check["name"] == "Review finding state")
     assert "could not be updated" in state_check["detail"]
+
+
+def test_active_finding_blocks_a_clean_low_risk_verdict():
+    result = _verdict(active_finding_count=2)
+
+    assert result["recommendation"] == "needs_review"
+    assert _failed(result) == ["Review finding state"]
+    state_check = next(check for check in result["checks"] if check["name"] == "Review finding state")
+    assert state_check["detail"] == "active findings remain unresolved"

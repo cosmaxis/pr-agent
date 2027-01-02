@@ -13,6 +13,7 @@ CLEAN = {
     "partial_review_error": None,
     "state_blocked": False,
     "incomplete_finding_state": False,
+    "active_finding_count": 0,
 }
 
 
@@ -35,6 +36,7 @@ def test_all_conditions_clean_allows_approval():
         ({"partial_review_error": RuntimeError("fallbacks exhausted")}, "part of the diff was not reviewed"),
         ({"state_blocked": True}, "review finding state could not be updated"),
         ({"incomplete_finding_state": True}, "review finding state is incomplete"),
+        ({"active_finding_count": 1}, "active review findings remain unresolved"),
     ],
 )
 def test_each_failing_condition_refuses_with_its_reason(override, reason):
