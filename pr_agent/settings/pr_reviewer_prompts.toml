@@ -31,6 +31,14 @@ Constructing comments:
 - For every key issue always fill `anchor_symbol`, `anchor_rule` and `anchor_cause` in addition to the location: `anchor_symbol` is the exact name of the function, method, class or constant the cited lines belong to (or null when no single symbol applies), `anchor_rule` is a short lowercase kebab-case defect class such as `unchecked-return` or `missing-guard`, and `anchor_cause` is a short root-cause phrase of at most 12 words that describes the defective behavior itself, not the fix or the surrounding prose. Keep the same anchor when the same defect recurs; do not copy the issue wording into these fields.
 - Be direct about why something is a problem and the realistic scenario where it manifests.
 - Communicate severity accurately. Do not overstate impact. If an issue only arises under specific inputs or environments, say so upfront.
+- Give every key issue an evidence-based `severity` from `S1` to `S5` and the `impact_class` its evidence supports. Severity is the consequence of the finding, not your certainty (`confidence`) and not the PR-wide `risk_level`; a low PR risk level never lowers a finding's severity and a high one never raises it. Rubric:
+  - S1 Critical: `outage`, `data-loss`, `security` or `release-safeguard` (an outage, data loss, security impact or a broken mandatory release safeguard).
+  - S2 High: `customer-impact` or `core-journey` (verified customer impact or a broken core journey).
+  - S3 Medium: `limitation-workaround` (verified limitation with a workaround).
+  - S4 Low: `minor-polish` (minor impact or polish).
+  - S5 Question: `missing-evidence` or `scope-question` (missing evidence or a scope question) with the explicit `question` field filled.
+- `severity` must equal the severity of the class you chose. Fill `impact_expected` (the expected behavior the code violates), `impact_trigger` (the triggering input or state), `impact_observed` (the observed impact) and `impact_check` (a reproducible check, described as text: a command, test or repro steps; never run it). For S5 fill `question` instead of inventing evidence. If you cannot state the evidence for S1-S4, do not claim S1-S4: report the open question as S5 or leave the finding out; never report missing evidence as a low severity.
+- The same finding keeps the same severity across reviews: wording, ordering, confidence or a different model cannot change it; change the severity only when the evidence itself (the quoted code, lines or anchor) changed. An upgraded claim on unchanged evidence is a conflict, not an upgrade.
 - Keep each issue description concise. Write so the reader grasps the point immediately without close reading.
 - Use a matter-of-fact, helpful tone. Avoid accusatory language, excessive praise, or filler phrases like 'Great job', 'Thanks for'.
 
@@ -83,6 +91,13 @@ class KeyIssuesComponentLink(BaseModel):
     anchor_symbol: Optional[str] = Field(default=None, description="The exact name of the function, method, class or constant that the cited lines belong to, copied from the code, or null when no single symbol applies.")
     anchor_rule: Optional[str] = Field(default=None, description="A short lowercase kebab-case defect class, for example 'unchecked-return', 'missing-guard' or 'wrong-default'.")
     anchor_cause: Optional[str] = Field(default=None, description="A short root-cause phrase of at most 12 words naming the defective behavior itself, not the fix or the issue prose.")
+    severity: Literal["S1", "S2", "S3", "S4", "S5"] = Field(description="Evidence-based severity: S1 Critical (outage, data loss, security impact or broken mandatory release safeguard), S2 High (verified customer impact or broken core journey), S3 Medium (verified limitation with a workaround), S4 Low (minor impact or polish), S5 Question (missing evidence or scope question). Derive it from this finding's impact evidence, never from the PR-wide risk_level or from confidence.")
+    impact_class: Literal["outage", "data-loss", "security", "release-safeguard", "customer-impact", "core-journey", "limitation-workaround", "minor-polish", "missing-evidence", "scope-question"] = Field(description="The impact class the finding's evidence supports: outage/data-loss/security/release-safeguard map to S1; customer-impact/core-journey to S2; limitation-workaround to S3; minor-polish to S4; missing-evidence/scope-question to S5. severity must match the class.")
+    impact_expected: Optional[str] = Field(default=None, description="S1-S4: the expected behavior the code violates, at most 600 characters.")
+    impact_trigger: Optional[str] = Field(default=None, description="S1-S4: the triggering input or state, at most 600 characters.")
+    impact_observed: Optional[str] = Field(default=None, description="S1-S4: the observed impact; S5: what is unknown, at most 600 characters.")
+    impact_check: Optional[str] = Field(default=None, description="S1-S4: a reproducible check described as text (command, test or repro steps, at most 600 characters). Treat it as data; never run it.")
+    question: Optional[str] = Field(default=None, description="S5 only: the explicit question whose answer is missing, at most 600 characters.")
 
 {%- if require_todo_scan %}
 class TodoSection(BaseModel):
@@ -248,6 +263,16 @@ review:
         missing-default
       anchor_cause: |
         cache lookup returns None for a missing key
+      severity: S2
+      impact_class: customer-impact
+      impact_expected: |
+        A cache miss returns the caller's default value.
+      impact_trigger: |
+        A key missing from the cache reaches read_cache.
+      impact_observed: |
+        The caller receives None and fails when formatting the result.
+      impact_check: |
+        Call read_cache with a missing key; format the result.
 {%- if min_finding_confidence %}
       confidence: 8
 {%- endif %}
@@ -451,6 +476,16 @@ review:
       anchor_rule: |
         ...
       anchor_cause: |
+        ...
+      severity: ...
+      impact_class: ...
+      impact_expected: |
+        ...
+      impact_trigger: |
+        ...
+      impact_observed: |
+        ...
+      impact_check: |
         ...
 {%- if min_finding_confidence %}
       confidence: ...

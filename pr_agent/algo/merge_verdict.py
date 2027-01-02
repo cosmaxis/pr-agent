@@ -14,6 +14,7 @@ import html
 from typing import Any
 
 from pr_agent.algo.deterministic_risk import build_risk_checks
+from pr_agent.algo.finding_severity import FindingGate, describe_gate
 from pr_agent.algo.git_patch_processing import count_patch_lines, to_hunk_only_patch
 from pr_agent.config_loader import get_settings
 
@@ -262,6 +263,33 @@ def compute_merge_verdict(git_provider: Any,
         "recommendation": _RANK_RECOMMENDATION[final_rank],
         "checks": checks,
         "decided_by": failures + vetoes,
+    }
+
+
+def apply_finding_gate(verdict: dict, gate: FindingGate) -> dict:
+    """Escalate the computed recommendation with the reconciled finding gate.
+
+    The finding gate is the only source that says whether open findings hold or block the
+    merge; the model's recommendation and risk level can only veto. The check row is added
+    unconditionally so the published checks show the final reconciled finding evidence.
+    """
+    checks = list(verdict.get("checks") or [])
+    checks.append({
+        "name": "Finding severity",
+        "passed": gate.decision == "clear" and not gate.incomplete,
+        "detail": describe_gate(gate),
+    })
+    recommendation = verdict.get("recommendation")
+    current_rank = _RECOMMENDATION_RANK.get(recommendation if isinstance(recommendation, str) else "")
+    gate_rank = _RECOMMENDATION_RANK.get(gate.decision, 0)
+    final_rank = gate_rank if current_rank is None else max(current_rank, gate_rank)
+    decided_by = list(verdict.get("decided_by") or [])
+    if current_rank is None or gate_rank > current_rank:
+        decided_by.append(f"finding gate: {gate.decision} ({describe_gate(gate)})")
+    return {
+        "recommendation": _RANK_RECOMMENDATION[final_rank],
+        "checks": checks,
+        "decided_by": decided_by,
     }
 
 
